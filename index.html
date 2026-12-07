@@ -312,6 +312,7 @@ body.low-perf .pd-blk, body.low-perf .pd-sky::before, body.low-perf .ik-photo, b
 }
 .pd-act i { position: absolute; left: 0; top: 0; bottom: 0; transition: width .4s; }
 .pd-act.normal i { background: linear-gradient(#7dffa9, #2fd16a); } .pd-act.practice i { background: linear-gradient(#8ae8ff, #2aa6e6); }
+.pd-act.practice.mono { background: #000; color: #fff; } .pd-act.practice.mono i { background: #444; }   /* Level 8 */
 .pd-act span, .pd-act b { position: relative; z-index: 1; font-weight: 400; padding: 0 clamp(14px, 2.4vw, 26px); }
 .pd-act:hover { filter: brightness(1.1); } .pd-act:active { transform: translateY(5px); box-shadow: 0 3px 0 var(--ink); }
 .pd-strip { position: relative; z-index: 3; margin-top: clamp(14px, 2.4vh, 22px); font: 500 clamp(13px, 2.2vh, 18px) var(--font); color: var(--muted); display: flex; gap: 14px; align-items: center; }
@@ -4274,7 +4275,8 @@ PD.SONG_CREDITS = [['Level 5 music', 'Fearless Funk by DR MØB & Chris Linton (N
     $('hud').classList.remove('hidden');
     $('practice-bar').classList.toggle('hidden', !opts.practice);
     $('hud-mode').textContent = opts.practice ? 'PRACTICE' : (opts.test ? 'TEST' : '');
-    if (opts.practice) A.playMusic(PRACTICE_SONG, { calm: true });
+    // "sync" levels keep their own song in practice (beginAttempt starts it).
+    if (opts.practice && !level.data.sync) A.playMusic(PRACTICE_SONG, { calm: true });
     beginAttempt();
   };
 
@@ -4295,10 +4297,11 @@ PD.SONG_CREDITS = [['Level 5 music', 'Fearless Funk by DR MØB & Chris Linton (N
       $('hud-mode').textContent = opts.practice ? 'PRACTICE' : (opts.test ? 'TEST' : '');
     }
     parts.length = 0; rings.length = 0; trail.length = 0; zips.length = 0;
-    deadT = 0; winT = 0; cpClock = 0; shake = 0; acc = 0; syncWait = 0;
+    deadT = 0; winT = 0; cpClock = 0; shake = 0; acc = 0; syncWait = 0; synced = false;
     mirrorAmt = sim.mirror ? 1 : 0;
     snapCamera();
-    if (!opts.practice) A.playMusic(level.data.song, { source: level.data.music });   // music = built-in, Newgrounds or uploaded
+    // music = built-in, Newgrounds or uploaded. A "sync" level in practice starts the song at the checkpoint.
+    if (!opts.practice || level.data.sync) A.playMusic(level.data.song, { source: level.data.music, startAt: sim.time });
     lastPct = -1;
   }
 
@@ -4369,13 +4372,14 @@ PD.SONG_CREDITS = [['Level 5 music', 'Fearless Funk by DR MØB & Chris Linton (N
 
   /* Levels marked "sync" (their flips follow a video) wait for the song to start, and if the two
      drift apart later (a lag spike), the song is moved to where the level is. */
-  var syncWait = 0;
+  var syncWait = 0, synced = false;
   function musicNotReady(dt) {
-    if (!level.data.sync || opts.practice || sim.dead || sim.won) return false;
+    if (!level.data.sync || sim.dead || sim.won) return false;
     var t = A.musicTime();
-    if (sim.time === 0) {
-      syncWait += dt;
-      return (t === null || t <= 0) && syncWait < 4;     // Give up after 4 seconds if the song will not play.
+    if (!synced) {
+      syncWait += dt;                                    // Give up after 4 seconds if the song will not play.
+      synced = (t !== null && t > 0) || syncWait >= 4;
+      return !synced;
     }
     if (t !== null && Math.abs(t - sim.time) > 0.12) A.seekMusic(sim.time);
     return false;
@@ -4459,7 +4463,7 @@ PD.SONG_CREDITS = [['Level 5 music', 'Fearless Funk by DR MØB & Chris Linton (N
 
   function onDeath() {
     A.sfx('die');
-    if (!opts.practice) A.stopMusic();
+    if (!opts.practice || level.data.sync) A.stopMusic();
     burst(sim.x, sim.y, 26, icon.c1, 9, 0.8);
     burst(sim.x, sim.y, 14, icon.c2, 6, 0.7);
     rings.push({ x: sim.x, y: sim.y, t: 0, col: '#ffffff' });
@@ -5562,7 +5566,8 @@ PD.FACES = {
 
     var bars = $('lv-bars'); bars.textContent = '';
     bars.appendChild(lvBar('Play', p.normal, 'normal', play));
-    bars.appendChild(lvBar('Practice', p.practice, 'practice', practice));
+    // Level 8's practice button is black with white text.
+    bars.appendChild(lvBar('Practice', p.practice, lv.id === 'level8' ? 'practice mono' : 'practice', practice));
 
     var strip = $('lv-strip'); strip.textContent = '';
     strip.appendChild(el('span', '', 'Attempts: ' + p.attempts));
