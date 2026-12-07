@@ -464,7 +464,7 @@ body.low-perf .pd-blk, body.low-perf .pd-sky::before, body.low-perf .ik-photo, b
 
 .badge { align-self: center; border: 4px solid var(--ink); border-radius: 999px; padding: 4px 16px; font-weight: 700; color: var(--ink); box-shadow: 0 4px 0 var(--ink); }
 .badge.Easy { background: var(--green); } .badge.Normal { background: var(--yellow); }
-.badge.Hard { background: var(--red); color: #fff; } .badge.Harder { background: #c13bff; color: #fff; } .badge.Insane { background: #ff4fa3; color: #fff; box-shadow: 0 0 8px #ff4fa3; } .badge.Demon { background: #1a0b1f; color: #ff3b3b; border: 2px solid #ff3b3b; text-shadow: 0 0 6px #ff3b3b; } .badge.Custom { background: var(--blue); }
+.badge.Hard { background: var(--red); color: #fff; } .badge.Harder { background: #c13bff; color: #fff; } .badge.Insane { background: #ff4fa3; color: #fff; box-shadow: 0 0 8px #ff4fa3; } .badge.Demon { background: #1a0b1f; color: #ff3b3b; border: 2px solid #ff3b3b; text-shadow: 0 0 6px #ff3b3b; } .badge.Stupid { background: #e9e6f5; color: var(--ink); border-style: dashed; } .badge.Custom { background: var(--blue); }
 .meter { height: 26px; background: var(--ink); border: 4px solid var(--ink); border-radius: 999px; overflow: hidden; position: relative; }
 .meter > i { display: block; height: 100%; border-radius: 999px; background: var(--green); }
 .meter.practice > i { background: var(--blue); }
@@ -3058,11 +3058,11 @@ PD.PICS = [
    Want to use your own music? Put the file in this /audio folder and list it
    below. Only use songs you made yourself or have a license to use.
 
-   Song ids: "menu", "practice", "level1", "level2", "level3", "level4", "level5", "level6"
+   Song ids: "menu", "practice", "level1", "level2", "level3", "level4", "level5", "level6", "level7"
    Example:
        PD.CUSTOM_SONGS = { level1: 'audio/my-song.mp3' };
    ========================================================================== */
-PD.CUSTOM_SONGS = { menu: 'audio/menu.mp3', practice: 'audio/practice.mp3', level1: 'audio/level1.mp3', level2: 'audio/level2.mp3', level3: 'audio/level3.mp3', level4: 'audio/song.mp3', level5: 'audio/level4.mp3', level6: 'audio/level5.mp3' };
+PD.CUSTOM_SONGS = { menu: 'audio/menu.mp3', practice: 'audio/practice.mp3', level1: 'audio/level1.mp3', level2: 'audio/level2.mp3', level3: 'audio/level3.mp3', level4: 'audio/song.mp3', level5: 'audio/level4.mp3', level6: 'audio/level5.mp3', level7: 'audio/level7.mp3' };
  
 /* Sound effect files. Any effect not listed here is made by code.
    Effect ids: "die", "jump", "orb", "pad", "portal", "coin", "win", "click" */
@@ -3075,7 +3075,7 @@ PD.CUSTOM_SFX = {
    Example:
        PD.SONG_CREDITS = [['Level 1 music', 'Song Name by Artist Name']];
 */
-PD.SONG_CREDITS = [['Level 5 music', 'Fearless Funk by DR MØB & Chris Linton (NCS)'], ['Level 6 music', 'Press Start by MDK']];
+PD.SONG_CREDITS = [['Level 5 music', 'Fearless Funk by DR MØB & Chris Linton (NCS)'], ['Level 6 music', 'Press Start by MDK'], ['Level 7 music', 'Billie Jean by Michael Jackson']];
 
 </script>
   <script>
@@ -3578,7 +3578,7 @@ PD.SONG_CREDITS = [['Level 5 music', 'Fearless Funk by DR MØB & Chris Linton (N
 
   /* ---------- Blue balls ---------- */
   // How many balls each difficulty is worth in total. Change these to rebalance.
-  S.BALL_POOL = { Easy: 50, Normal: 100, Hard: 150, Harder: 200, Insane: 250, Demon: 300 };
+  S.BALL_POOL = { Easy: 50, Normal: 100, Hard: 150, Harder: 200, Insane: 250, Demon: 300, Stupid: 10 };
 
   // Total balls a level can give. Levels made in the editor give none.
   S.ballPool = function (id) {
@@ -3751,6 +3751,7 @@ PD.SONG_CREDITS = [['Level 5 music', 'Fearless Funk by DR MØB & Chris Linton (N
     beatLevel('level4', 'Abyss Diver', 'Abyss Drift'),
     beatLevel('level5', 'Funk Fearless', 'Radiofunk'),
     beatLevel('level6', 'Player One', 'Press Start'),
+    beatLevel('level7', 'Not That Stupid', 'Billie Jean'),
     { id: 'pop_master', name: 'Pop Master', desc: 'Beat every main level.',
       test: function () { return PD.LEVELS.every(function (l) { return done(l.id); }); },
       prog: function () { return [sum(PD.LEVELS, function (l) { return done(l.id) ? 1 : 0; }), PD.LEVELS.length]; } },
@@ -10912,6 +10913,108 @@ PD.registerLevel({
     {"t":"text","x":2617,"y":6,"s":"GG","z":4,"c":"#ffe14d"}
   ]
 });
+</script>
+  <script>
+/* levels/level7.js */
+/* Built-in level: Billie Jean (Stupid, 0.5 stars). Made to be almost free for anyone who struggles.
+   It runs at the slow speed, has only cube parts, and every obstacle (one spike or one low block) sits
+   about two bars of the song apart, so there is always lots of time to jump.
+   The level is as long as the song (about 4:55) and the 3 secret coins hang right over single spikes.
+   Each object: t = type, x and y = grid position, w = width in blocks. */
+PD.registerLevel({
+  "id": "level7",
+  "name": "Billie Jean",
+  "author": "Here Studios",
+  "difficulty": "Stupid",
+  "stars": 0.5,
+  "speed": 0,
+  "mode": "cube",
+  "bg": "#1a0a33",
+  "blockColor": "#ffd93b",
+  "theme": "city",
+  "song": {
+    "id": "level7",
+    "bpm": 117,
+    "seed": 17,
+    "root": 42,
+    "scale": "minor"
+  },
+  "objects": [
+    {"t":"spike","x":117,"y":0},
+    {"t":"spike","x":152,"y":0},
+    {"t":"spike","x":186,"y":0},
+    {"t":"spike","x":221,"y":0},
+    {"t":"block","x":255,"y":0,"w":3},
+    {"t":"spike","x":290,"y":0},
+    {"t":"spike","x":324,"y":0},
+    {"t":"spike","x":359,"y":0},
+    {"t":"spike","x":393,"y":0},
+    {"t":"block","x":428,"y":0,"w":3},
+    {"t":"spike","x":462,"y":0},
+    {"t":"spike","x":496,"y":0},
+    {"t":"spike","x":531,"y":0},
+    {"t":"spike","x":565,"y":0},
+    {"t":"block","x":600,"y":0,"w":3},
+    {"t":"spike","x":634,"y":0},
+    {"t":"coin","x":634,"y":3},
+    {"t":"spike","x":669,"y":0},
+    {"t":"spike","x":703,"y":0},
+    {"t":"spike","x":738,"y":0},
+    {"t":"block","x":772,"y":0,"w":3},
+    {"t":"spike","x":807,"y":0},
+    {"t":"spike","x":841,"y":0},
+    {"t":"spike","x":876,"y":0},
+    {"t":"spike","x":910,"y":0},
+    {"t":"block","x":944,"y":0,"w":3},
+    {"t":"spike","x":979,"y":0},
+    {"t":"spike","x":1013,"y":0},
+    {"t":"spike","x":1048,"y":0},
+    {"t":"spike","x":1082,"y":0},
+    {"t":"block","x":1117,"y":0,"w":3},
+    {"t":"spike","x":1151,"y":0},
+    {"t":"spike","x":1186,"y":0},
+    {"t":"spike","x":1220,"y":0},
+    {"t":"spike","x":1255,"y":0},
+    {"t":"block","x":1289,"y":0,"w":3},
+    {"t":"spike","x":1324,"y":0},
+    {"t":"spike","x":1358,"y":0},
+    {"t":"coin","x":1358,"y":3},
+    {"t":"spike","x":1392,"y":0},
+    {"t":"spike","x":1427,"y":0},
+    {"t":"block","x":1461,"y":0,"w":3},
+    {"t":"spike","x":1496,"y":0},
+    {"t":"spike","x":1530,"y":0},
+    {"t":"spike","x":1565,"y":0},
+    {"t":"spike","x":1599,"y":0},
+    {"t":"block","x":1634,"y":0,"w":3},
+    {"t":"spike","x":1668,"y":0},
+    {"t":"spike","x":1703,"y":0},
+    {"t":"spike","x":1737,"y":0},
+    {"t":"spike","x":1772,"y":0},
+    {"t":"block","x":1806,"y":0,"w":3},
+    {"t":"spike","x":1840,"y":0},
+    {"t":"spike","x":1875,"y":0},
+    {"t":"spike","x":1909,"y":0},
+    {"t":"spike","x":1944,"y":0},
+    {"t":"block","x":1978,"y":0,"w":3},
+    {"t":"spike","x":2013,"y":0},
+    {"t":"spike","x":2047,"y":0},
+    {"t":"spike","x":2082,"y":0},
+    {"t":"spike","x":2116,"y":0},
+    {"t":"coin","x":2116,"y":3},
+    {"t":"block","x":2151,"y":0,"w":3},
+    {"t":"spike","x":2185,"y":0},
+    {"t":"spike","x":2220,"y":0},
+    {"t":"spike","x":2254,"y":0},
+    {"t":"spike","x":2288,"y":0},
+    {"t":"block","x":2323,"y":0,"w":3},
+    {"t":"spike","x":2357,"y":0},
+    {"t":"spike","x":2392,"y":0},
+    {"t":"spike","x":2426,"y":0},
+    {"t":"spike","x":2461,"y":0}
+  ]
+});
+
 </script>
   <script>
 /* js/hub.js */
