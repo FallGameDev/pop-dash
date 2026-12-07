@@ -1556,14 +1556,15 @@ body.low-perf .logo, body.low-perf .keeper, body.low-perf .soc-icons, body.low-p
     // Music from outside: only keep choices that are safe. Uploaded files do not travel inside
     // level code, so an imported level falls back to the code made tune.
     var mu = raw.music || {};
-    if (mu.kind === 'builtin' && /^level[1-6]$/.test(mu.id)) lv.music = { kind: 'builtin', id: mu.id };
+    if (mu.kind === 'builtin' && /^level[1-9]$/.test(mu.id)) lv.music = { kind: 'builtin', id: mu.id };
     else if (mu.kind === 'ng' && /^\d{1,9}$/.test(String(mu.id))) lv.music = { kind: 'ng', id: String(mu.id) };
+    if (lv.music && lv.music.kind === 'builtin' && raw.sync === true) lv.sync = true;   // song and level stay in time
     var s = raw.song || {};
     lv.song = { id: 'custom', bpm: Math.round(num(s.bpm, 70, 190, 125)), seed: Math.round(num(s.seed, 1, 999, 7)),
                 root: Math.round(num(s.root, 36, 57, 45)), scale: /^(minor|major|dorian)$/.test(s.scale) ? s.scale : 'minor' };
     raw.objects.slice(0, 6000).forEach(function (o) {
       if (!o || !PD.TYPES[o.t] || o.t === 'tnAn') return;
-      var c = { t: o.t, x: Math.round(num(o.x, 0, 20000, 0)), y: Math.round(num(o.y, 0, 40, 0)) };
+      var c = { t: o.t, x: Math.round(num(o.x, 0, 20000, 0) * 1000) / 1000, y: Math.round(num(o.y, 0, 40, 0)) };
       var r = Math.round(num(o.r, 0, 3, 0)), w = Math.round(num(o.w, 1, 400, 1)), h = Math.round(num(o.h, 1, 40, 1));
       if (r) c.r = r;
       if (w > 1) c.w = w;
@@ -1571,7 +1572,7 @@ body.low-perf .logo, body.low-perf .keeper, body.low-perf .soc-icons, body.low-p
       if (o.t === 'text') {
         c.s = String(o.s == null ? '' : o.s).replace(/[\u0000-\u001f\u007f<>]/g, '').slice(0, 40);
         if (!c.s) return;                                   // empty text is pointless
-        c.z = Math.round(num(o.z, 1, 12, 2));
+        c.z = Math.round(num(o.z, 1, 12, 2) * 10) / 10;
         c.c = color(o.c, '#ffffff');
       }
       lv.objects.push(c);
@@ -3935,7 +3936,7 @@ PD.SONG_CREDITS = [['Level 5 music', 'Fearless Funk by DR MØB & Chris Linton (N
     beatLevel('level6', 'Player One', 'Press Start'),
     beatLevel('level7', 'Not That Stupid', 'Billie Jean'),
     beatLevel('level8', 'Black and White', 'バッドアップル！！！'),
-    beatLevel('level9', 'Touch Grass', 'Brainrot'),
+    beatLevel('level9', 'Touch Grass', '脳腐れ'),
     { id: 'pop_master', name: 'Pop Master', desc: 'Beat every main level.',
       test: function () { return PD.LEVELS.every(function (l) { return done(l.id); }); },
       prog: function () { return [sum(PD.LEVELS, function (l) { return done(l.id) ? 1 : 0; }), PD.LEVELS.length]; } },
@@ -5248,18 +5249,17 @@ PD.SONG_CREDITS = [['Level 5 music', 'Fearless Funk by DR MØB & Chris Linton (N
     return box;
   }
 
+  /* Export: save the level as a .pdlvl file (it is the level code, as text, in a file). */
   function openExport() {
     lv.name = ($('ed-name').value || 'My Level').slice(0, 24);
-    var ta = document.createElement('textarea');
-    ta.readOnly = true; ta.value = JSON.stringify(lv);
-    PD.UI.modal('Export: copy this code', ta, [
-      { text: 'Copy', cls: 'blue', fn: function () {
-        ta.select();
-        if (navigator.clipboard) navigator.clipboard.writeText(ta.value).then(function () { PD.Game.toast('Copied!'); }, function () {});
-        return false;
-      } },
-      { text: 'Done', cls: 'green' }
-    ]);
+    var fileName = (lv.name.replace(/[\\\/:*?"<>|\u0000-\u001f]/g, '').trim() || 'level') + '.pdlvl';
+    var blob = new Blob([JSON.stringify(lv)], { type: 'application/json' });
+    var url = URL.createObjectURL(blob);
+    var a = document.createElement('a');
+    a.href = url; a.download = fileName;
+    document.body.appendChild(a); a.click(); document.body.removeChild(a);
+    setTimeout(function () { URL.revokeObjectURL(url); }, 2000);
+    PD.Game.toast('Saved ' + fileName);
   }
 
   // ------------------------------------------------------------------------
@@ -6214,16 +6214,25 @@ PD.FACES = {
   }
 
   function importLevel() {
-    var ta = el('textarea'); ta.placeholder = 'Paste level code here';
-    UI.modal('Import a Level', ta, [
-      { text: 'Cancel' },
-      { text: 'Import', cls: 'green', fn: function () {
-        var lv = null;
-        try { lv = PD.sanitizeLevel(JSON.parse(ta.value)); } catch (e) { lv = null; }
-        if (!lv) { G.toast('That is not level code'); return false; }
-        S.saveCustom(lv); renderCustom();
-      } }
-    ]);
+    var input = document.createElement('input');
+    input.type = 'file'; input.accept = '.pdlvl'; input.multiple = true;
+    input.onchange = function () {
+      var files = Array.prototype.slice.call(input.files || []), added = 0, left = files.length;
+      if (!left) return;
+      files.forEach(function (file) {
+        var reader = new FileReader();
+        reader.onload = function () {
+          var lv = null;
+          try { lv = PD.sanitizeLevel(JSON.parse(String(reader.result).replace(/^\uFEFF/, ''))); } catch (e) { lv = null; }
+          if (lv) { S.saveCustom(lv); added++; }
+          else G.toast(file.name + ' is not a .pdlvl level');
+          if (--left === 0 && added) { renderCustom(); G.toast(added === 1 ? 'Level imported!' : added + ' levels imported!'); }
+        };
+        reader.onerror = function () { G.toast('Could not read ' + file.name); if (--left === 0 && added) renderCustom(); };
+        reader.readAsText(file);
+      });
+    };
+    input.click();
   }
 
   /* A simple pop-up box. buttons = [{ text, cls, fn }].
@@ -13300,7 +13309,7 @@ PD.registerLevel({
    Each object: t = type, x and y = grid position, w and h = size in blocks, r = turns. */
 PD.registerLevel({
   "id": "level9",
-  "name": "Brainrot",
+  "name": "脳腐れ",
   "author": "Here Studios",
   "difficulty": "Demon",
   "stars": 15,
