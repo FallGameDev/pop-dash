@@ -1244,7 +1244,8 @@ body.low-perf .logo, body.low-perf .keeper, body.low-perf .soc-icons, body.low-p
   PD.BG_COLORS = ['#1b1147', '#0d2a5c', '#0b3d3a', '#4a1259',
                   '#5c1230', '#5a3210', '#10204a', '#2a2a3a',
                   '#0f3d1e', '#6a4a12', '#3a0f4a', '#0b4a66',
-                  '#8c1c1c', '#a8820f', '#3f8f1f'];   // bright red, golden yellow, lime green
+                  '#8c1c1c', '#a8820f', '#3f8f1f',    // bright red, golden yellow, lime green
+                  '#b8a62e', '#f2e05c', '#e6d24a'];  // Backrooms yellows: dim, bright, normal (used by Brainrot)
 
   // Background scenery styles. The editor lets you pick one for the whole level.
   // The drawing for each one is in render.js (R.drawBackground).
@@ -1256,7 +1257,8 @@ body.low-perf .logo, body.low-perf .keeper, body.low-perf .soc-icons, body.low-p
     ['forest', 'Forest'],
     ['space',  'Space'],
     ['desert', 'Desert'],
-    ['candy',  'Candy Land']
+    ['candy',  'Candy Land'],
+    ['backrooms', 'Backrooms']
   ];
 
   // ------------------------------------------------------------------------
@@ -2544,6 +2546,62 @@ PD.PICS = [
     hills(ctx, W, H, camX * 12, H * 0.8, H * 0.07, PD.mixColor(bg, '#7affd0', 0.45), 0.0034);
   };
 
+  // ----- Backrooms: damp yellow wallpaper, stained ceiling tiles, buzzing fluorescent lights and dark doorways -----
+  THEME_DRAW.backrooms = function (ctx, W, H, camX, bg, time, pulse) {
+    var dark = PD.mixColor(bg, '#2e2200', 0.28), light = PD.mixColor(bg, '#fff9c8', 0.22);
+    // 1. The wall is just the sky color (so color triggers can dim and brighten the whole room).
+    ctx.fillStyle = bg; ctx.fillRect(0, 0, W, H);
+    // 2. Wallpaper: vertical pinstripes with a small repeating diamond between them. It scrolls slowly.
+    var off = camX * 6, stripe = 46, ceilH = H * 0.14;
+    tiles(W, off, stripe, function (x) {
+      ctx.globalAlpha = 0.17; ctx.fillStyle = dark; ctx.fillRect(x, ceilH, 5, H);
+      ctx.globalAlpha = 0.12; ctx.fillStyle = light; ctx.fillRect(x + 9, ceilH, 2, H);
+    });
+    ctx.globalAlpha = 0.13; ctx.fillStyle = dark; ctx.beginPath();
+    tiles(W, off, stripe, function (x) {
+      for (var y = ceilH + 26; y < H; y += 52) {
+        ctx.moveTo(x + 27, y - 7); ctx.lineTo(x + 34, y); ctx.lineTo(x + 27, y + 7); ctx.lineTo(x + 20, y);
+      }
+    });
+    ctx.fill(); ctx.globalAlpha = 1;
+    // 3. Dark doorways far down the hall (they move slower than the wallpaper).
+    tiles(W, camX * 3 + 120, 980, function (x, i) {
+      if (hash(i + 31) < 0.45) return;
+      var dw = 92, dx = x + hash(i + 7) * 300, top = ceilH + H * 0.16, bot = H * 0.9;
+      ctx.fillStyle = PD.mixColor(bg, '#6b5410', 0.5); ctx.fillRect(dx - 7, top - 7, dw + 14, bot - top + 7);
+      ctx.fillStyle = '#1b1400'; ctx.fillRect(dx, top, dw, bot - top);
+    });
+    // 4. Damp stains.
+    tiles(W, off * 0.8 + 90, 540, function (x, i) {
+      var sx = x + hash(i + 3) * 240, sy = H * (0.35 + hash(i + 9) * 0.5), r = 60 + hash(i + 5) * 90;
+      var g = ctx.createRadialGradient(sx, sy, 2, sx, sy, r);
+      g.addColorStop(0, 'rgba(92,66,8,0.22)'); g.addColorStop(1, 'rgba(92,66,8,0)');
+      ctx.fillStyle = g; ctx.fillRect(sx - r, sy - r, r * 2, r * 2);
+    });
+    // 5. Ceiling: pale tiles in a grid with fluorescent light panels that hum and flicker.
+    ctx.fillStyle = PD.mixColor(bg, '#efe9c8', 0.62); ctx.fillRect(0, 0, W, ceilH);
+    ctx.strokeStyle = 'rgba(70,52,6,0.35)'; ctx.lineWidth = 2; ctx.beginPath();
+    tiles(W, camX * 10, 72, function (x) { ctx.moveTo(x, 0); ctx.lineTo(x, ceilH); });
+    ctx.moveTo(0, ceilH * 0.5); ctx.lineTo(W, ceilH * 0.5); ctx.stroke();
+    ctx.fillStyle = '#4a3806'; ctx.fillRect(0, ceilH - 4, W, 6);
+    tiles(W, camX * 10 + 40, 288, function (x, i) {
+      var b = 0.88 + 0.12 * Math.sin(time * 41 + i * 5.1);                      // constant hum
+      if (Math.sin(time * 1.3 + i * 3.7) > 0.96) b = 0.35;                      // now and then a light stutters
+      b = Math.min(1, b + pulse * 0.15);
+      var px = x + 30, pw = 150, py = ceilH * 0.28, ph = ceilH * 0.34;
+      var g = ctx.createLinearGradient(0, ceilH, 0, ceilH + H * 0.5);           // soft cone of light on the wall
+      g.addColorStop(0, 'rgba(255,250,200,' + (0.30 * b).toFixed(3) + ')'); g.addColorStop(1, 'rgba(255,250,200,0)');
+      ctx.fillStyle = g; poly(ctx, [px, ceilH, px + pw, ceilH, px + pw + 70, ceilH + H * 0.5, px - 70, ceilH + H * 0.5]); ctx.fill();
+      ctx.fillStyle = '#3a2c04'; ctx.fillRect(px - 4, py - 4, pw + 8, ph + 8);
+      ctx.fillStyle = 'rgba(255,253,226,' + (0.45 + 0.55 * b).toFixed(3) + ')'; ctx.fillRect(px, py, pw, ph);
+    });
+    // 6. Beat flash and a dark vignette so it feels like a lonely hallway.
+    if (pulse > 0.02) { ctx.fillStyle = 'rgba(255,250,200,' + (pulse * 0.07).toFixed(3) + ')'; ctx.fillRect(0, 0, W, H); }
+    var v = ctx.createRadialGradient(W / 2, H * 0.55, Math.min(W, H) * 0.35, W / 2, H * 0.55, Math.max(W, H) * 0.75);
+    v.addColorStop(0, 'rgba(30,22,0,0)'); v.addColorStop(1, 'rgba(30,22,0,0.5)');
+    ctx.fillStyle = v; ctx.fillRect(0, 0, W, H);
+  };
+
   function hills(ctx, W, H, off, base, amp, col, f) {
     ctx.beginPath(); ctx.moveTo(0, H);
     for (var x = 0; x <= W + 16; x += 16) {
@@ -3181,11 +3239,11 @@ PD.PICS = [
    Want to use your own music? Put the file in this /audio folder and list it
    below. Only use songs you made yourself or have a license to use.
 
-   Song ids: "menu", "practice", "level1", "level2", "level3", "level4", "level5", "level6", "level7", "level8"
+   Song ids: "menu", "practice", "level1", "level2", "level3", "level4", "level5", "level6", "level7", "level8", "level9"
    Example:
        PD.CUSTOM_SONGS = { level1: 'audio/my-song.mp3' };
    ========================================================================== */
-PD.CUSTOM_SONGS = { menu: 'audio/menu.mp3', practice: 'audio/practice.mp3', level1: 'audio/level1.mp3', level2: 'audio/level2.mp3', level3: 'audio/level3.mp3', level4: 'audio/song.mp3', level5: 'audio/level4.mp3', level6: 'audio/level5.mp3', level7: 'audio/level7.mp3', level8: 'audio/level8.mp3' };
+PD.CUSTOM_SONGS = { menu: 'audio/menu.mp3', practice: 'audio/practice.mp3', level1: 'audio/level1.mp3', level2: 'audio/level2.mp3', level3: 'audio/level3.mp3', level4: 'audio/song.mp3', level5: 'audio/level4.mp3', level6: 'audio/level5.mp3', level7: 'audio/level7.mp3', level8: 'audio/level8.mp3', level9: 'audio/level9.mp3' };
  
 /* Sound effect files. Any effect not listed here is made by code.
    Effect ids: "die", "jump", "orb", "pad", "portal", "coin", "win", "click" */
@@ -3877,6 +3935,7 @@ PD.SONG_CREDITS = [['Level 5 music', 'Fearless Funk by DR MØB & Chris Linton (N
     beatLevel('level6', 'Player One', 'Press Start'),
     beatLevel('level7', 'Not That Stupid', 'Billie Jean'),
     beatLevel('level8', 'Black and White', 'バッドアップル！！！'),
+    beatLevel('level9', 'Touch Grass', 'Brainrot'),
     { id: 'pop_master', name: 'Pop Master', desc: 'Beat every main level.',
       test: function () { return PD.LEVELS.every(function (l) { return done(l.id); }); },
       prog: function () { return [sum(PD.LEVELS, function (l) { return done(l.id) ? 1 : 0; }), PD.LEVELS.length]; } },
@@ -13225,6 +13284,429 @@ PD.registerLevel({
     {"t":"spike","x":2320,"y":0},
     {"t":"tnAn","x":2323.301,"y":0},
     {"t":"dStar","x":2326,"y":30}
+  ]
+});
+</script>
+  <script>
+/* levels/level9.js */
+/* Built-in level: Brainrot (Demon). Starts in the kite and visits all nine game modes, one for each part of the song.
+   It is built on the real beat grid of audio/level9.mp3: 135 bpm, first beat at 0.26 seconds, one bar = 1.778 seconds.
+   Song map (bar = 1.778 s):  bars 0 to 12 verse (kite) | 12 to 20 breakdown (ship, then cube portal at 19.75) |
+   20 to 44 first drop (cube, ball, ufo, wave) | 44 to 52 breakdown (spider, drill) |
+   52 to 68 last drop (cube, robot, kite, cube at fastest speeds) | 68 end of song.
+   The yellow wallpaper is the "backrooms" theme, the sky triggers dim the room in the breakdowns and light it on every drop.
+   "sync" keeps the song and the level together. Every part was checked with the Nexus bot using hazards 0.15 blocks
+   bigger than real, so there is always a little room for a human. The 3 secret coins sit off the safe path.
+   Each object: t = type, x and y = grid position, w and h = size in blocks, r = turns. */
+PD.registerLevel({
+  "id": "level9",
+  "name": "Brainrot",
+  "author": "Here Studios",
+  "difficulty": "Demon",
+  "stars": 15,
+  "speed": 1,
+  "mode": "kite",
+  "sync": true,
+  "bg": "#e6d24a",
+  "blockColor": "#e8262f",
+  "theme": "backrooms",
+  "song": {
+    "id": "level9",
+    "bpm": 135,
+    "seed": 9,
+    "root": 40,
+    "scale": "minor"
+  },
+  "objects": [
+    {"t":"text","x":24,"y":7,"s":"BRAINROT","z":2.6,"c":"#ffffff"},
+    {"t":"block","x":39.182,"y":0,"w":1,"h":1},
+    {"t":"block","x":39.182,"y":7,"w":1,"h":3},
+    {"t":"block","x":43.804,"y":0,"w":1,"h":3},
+    {"t":"block","x":43.804,"y":9,"w":1,"h":1},
+    {"t":"block","x":53.048,"y":0,"w":1,"h":1},
+    {"t":"block","x":53.048,"y":7,"w":1,"h":3},
+    {"t":"block","x":57.671,"y":0,"w":1,"h":1},
+    {"t":"block","x":57.671,"y":7,"w":1,"h":3},
+    {"t":"block","x":66.915,"y":0,"w":1,"h":1},
+    {"t":"block","x":66.915,"y":7,"w":1,"h":3},
+    {"t":"block","x":71.537,"y":0,"w":1,"h":1},
+    {"t":"block","x":71.537,"y":7,"w":1,"h":3},
+    {"t":"coin","x":72,"y":5},
+    {"t":"block","x":80.782,"y":0,"w":1,"h":1},
+    {"t":"block","x":80.782,"y":7,"w":1,"h":3},
+    {"t":"block","x":85.404,"y":0,"w":1,"h":1},
+    {"t":"block","x":85.404,"y":7,"w":1,"h":3},
+    {"t":"block","x":94.648,"y":0,"w":1,"h":1},
+    {"t":"block","x":94.648,"y":7,"w":1,"h":3},
+    {"t":"block","x":99.271,"y":0,"w":1,"h":2},
+    {"t":"block","x":99.271,"y":8,"w":1,"h":2},
+    {"t":"block","x":108.515,"y":0,"w":1,"h":1},
+    {"t":"block","x":108.515,"y":7,"w":1,"h":3},
+    {"t":"block","x":113.137,"y":0,"w":1,"h":1},
+    {"t":"block","x":113.137,"y":5,"w":1,"h":5},
+    {"t":"block","x":117.76,"y":0,"w":1,"h":2},
+    {"t":"block","x":117.76,"y":6,"w":1,"h":4},
+    {"t":"block","x":122.382,"y":0,"w":1,"h":2},
+    {"t":"block","x":122.382,"y":6,"w":1,"h":4},
+    {"t":"block","x":127.004,"y":0,"w":1,"h":1},
+    {"t":"block","x":127.004,"y":5,"w":1,"h":5},
+    {"t":"spike","x":127.004,"y":1},
+    {"t":"block","x":131.626,"y":0,"w":1,"h":3},
+    {"t":"block","x":131.626,"y":7,"w":1,"h":3},
+    {"t":"spike","x":131.626,"y":3},
+    {"t":"spike","x":131.626,"y":6,"r":2},
+    {"t":"block","x":136.248,"y":0,"w":1,"h":3},
+    {"t":"block","x":136.248,"y":7,"w":1,"h":3},
+    {"t":"block","x":140.871,"y":0,"w":1,"h":1},
+    {"t":"block","x":140.871,"y":5,"w":1,"h":5},
+    {"t":"spike","x":140.871,"y":1},
+    {"t":"block","x":145.493,"y":0,"w":1,"h":4},
+    {"t":"block","x":145.493,"y":8,"w":1,"h":2},
+    {"t":"block","x":150.115,"y":0,"w":1,"h":3},
+    {"t":"block","x":150.115,"y":7,"w":1,"h":3},
+    {"t":"spike","x":150.115,"y":3},
+    {"t":"spike","x":150.115,"y":6,"r":2},
+    {"t":"block","x":154.737,"y":0,"w":1,"h":2},
+    {"t":"block","x":154.737,"y":6,"w":1,"h":4},
+    {"t":"block","x":159.36,"y":0,"w":1,"h":3},
+    {"t":"block","x":159.36,"y":7,"w":1,"h":3},
+    {"t":"spike","x":159.36,"y":6,"r":2},
+    {"t":"block","x":163.982,"y":0,"w":1,"h":4},
+    {"t":"block","x":163.982,"y":8,"w":1,"h":2},
+    {"t":"block","x":168.604,"y":0,"w":1,"h":5},
+    {"t":"block","x":168.604,"y":9,"w":1,"h":1},
+    {"t":"spike","x":168.604,"y":5},
+    {"t":"spike","x":168.604,"y":8,"r":2},
+    {"t":"block","x":173.226,"y":0,"w":1,"h":2},
+    {"t":"block","x":173.226,"y":6,"w":1,"h":4},
+    {"t":"spike","x":173.226,"y":2},
+    {"t":"block","x":177.848,"y":0,"w":1,"h":4},
+    {"t":"block","x":177.848,"y":8,"w":1,"h":2},
+    {"t":"spike","x":177.848,"y":7,"r":2},
+    {"t":"block","x":182.471,"y":0,"w":1,"h":1},
+    {"t":"block","x":182.471,"y":5,"w":1,"h":5},
+    {"t":"spike","x":182.471,"y":1},
+    {"t":"spike","x":182.471,"y":4,"r":2},
+    {"t":"block","x":186.593,"y":0,"w":2,"h":4},
+    {"t":"block","x":186.593,"y":7,"w":2,"h":3},
+    {"t":"block","x":191.215,"y":0,"w":2,"h":4},
+    {"t":"block","x":191.215,"y":7,"w":2,"h":3},
+    {"t":"block","x":195.837,"y":0,"w":2,"h":2},
+    {"t":"block","x":195.837,"y":5,"w":2,"h":5},
+    {"t":"spike","x":195.837,"y":2},
+    {"t":"spike","x":195.837,"y":4,"r":2},
+    {"t":"spike","x":196.837,"y":2},
+    {"t":"spike","x":196.837,"y":4,"r":2},
+    {"t":"block","x":200.46,"y":0,"w":2,"h":3},
+    {"t":"block","x":200.46,"y":6,"w":2,"h":4},
+    {"t":"spike","x":200.46,"y":5,"r":2},
+    {"t":"spike","x":201.46,"y":5,"r":2},
+    {"t":"block","x":205.082,"y":0,"w":2,"h":2},
+    {"t":"block","x":205.082,"y":5,"w":2,"h":5},
+    {"t":"spike","x":205.082,"y":2},
+    {"t":"spike","x":205.082,"y":4,"r":2},
+    {"t":"spike","x":206.082,"y":2},
+    {"t":"spike","x":206.082,"y":4,"r":2},
+    {"t":"block","x":223.921,"y":3,"w":3,"h":7},
+    {"t":"pGravDown","x":223.921,"y":1},
+    {"t":"tBg15","x":224.571,"y":0},
+    {"t":"pShip","x":224.921,"y":1},
+    {"t":"block","x":237.937,"y":0,"w":1,"h":1},
+    {"t":"block","x":237.937,"y":7,"w":1,"h":3},
+    {"t":"block","x":242.56,"y":0,"w":1,"h":1},
+    {"t":"block","x":242.56,"y":7,"w":1,"h":3},
+    {"t":"block","x":251.804,"y":0,"w":1,"h":2},
+    {"t":"block","x":251.804,"y":8,"w":1,"h":2},
+    {"t":"block","x":256.426,"y":0,"w":1,"h":2},
+    {"t":"block","x":256.426,"y":8,"w":1,"h":2},
+    {"t":"block","x":265.671,"y":0,"w":1,"h":2},
+    {"t":"block","x":265.671,"y":8,"w":1,"h":2},
+    {"t":"block","x":270.293,"y":0,"w":1,"h":2},
+    {"t":"block","x":270.293,"y":8,"w":1,"h":2},
+    {"t":"block","x":279.537,"y":0,"w":1,"h":4},
+    {"t":"block","x":284.16,"y":0,"w":1,"h":4},
+    {"t":"block","x":293.404,"y":0,"w":1,"h":4},
+    {"t":"block","x":298.026,"y":0,"w":1,"h":1},
+    {"t":"block","x":298.026,"y":5,"w":1,"h":5},
+    {"t":"spike","x":298.026,"y":1},
+    {"t":"spike","x":298.026,"y":4,"r":2},
+    {"t":"block","x":302.648,"y":0,"w":1,"h":3},
+    {"t":"block","x":302.648,"y":7,"w":1,"h":3},
+    {"t":"block","x":307.271,"y":0,"w":1,"h":5},
+    {"t":"block","x":307.271,"y":9,"w":1,"h":1},
+    {"t":"block","x":311.893,"y":0,"w":1,"h":5},
+    {"t":"block","x":311.893,"y":9,"w":1,"h":1},
+    {"t":"block","x":316.515,"y":0,"w":1,"h":6},
+    {"t":"spike","x":316.515,"y":6},
+    {"t":"block","x":321.137,"y":0,"w":1,"h":6},
+    {"t":"spike","x":321.137,"y":6},
+    {"t":"block","x":325.76,"y":0,"w":1,"h":6},
+    {"t":"block","x":330.382,"y":0,"w":1,"h":4},
+    {"t":"block","x":330.382,"y":8,"w":1,"h":2},
+    {"t":"spike","x":330.382,"y":7,"r":2},
+    {"t":"block","x":335.004,"y":0,"w":1,"h":4},
+    {"t":"block","x":335.004,"y":8,"w":1,"h":2},
+    {"t":"spike","x":335.004,"y":7,"r":2},
+    {"t":"block","x":339.626,"y":0,"w":1,"h":5},
+    {"t":"block","x":339.626,"y":9,"w":1,"h":1},
+    {"t":"block","x":344.248,"y":0,"w":1,"h":6},
+    {"t":"block","x":348.871,"y":0,"w":1,"h":4},
+    {"t":"block","x":348.871,"y":8,"w":1,"h":2},
+    {"t":"spike","x":348.871,"y":4},
+    {"t":"spike","x":348.871,"y":7,"r":2},
+    {"t":"block","x":367.21,"y":3,"w":3,"h":7},
+    {"t":"pGravDown","x":367.21,"y":1},
+    {"t":"pCube","x":368.21,"y":1},
+    {"t":"tBg16","x":372.482,"y":0},
+    {"t":"spike","x":380.726,"y":0},
+    {"t":"spike","x":381.726,"y":0},
+    {"t":"text","x":381.726,"y":6,"s":"TETO TIME","z":2.2,"c":"#ffffff"},
+    {"t":"spike","x":385.848,"y":0},
+    {"t":"spikeS","x":390.471,"y":0},
+    {"t":"spikeS","x":395.093,"y":0},
+    {"t":"block","x":398.715,"y":0},
+    {"t":"block","x":399.715,"y":0,"w":1,"h":2},
+    {"t":"spike","x":401.715,"y":0},
+    {"t":"block","x":407.96,"y":0},
+    {"t":"block","x":408.96,"y":0,"w":1,"h":2},
+    {"t":"spike","x":410.96,"y":0},
+    {"t":"block","x":417.204,"y":0},
+    {"t":"block","x":418.204,"y":0,"w":1,"h":2},
+    {"t":"spike","x":420.204,"y":0},
+    {"t":"spikeS","x":427.448,"y":0},
+    {"t":"block","x":431.071,"y":0,"w":3,"h":1},
+    {"t":"spike","x":432.071,"y":1},
+    {"t":"spike","x":434.382,"y":0},
+    {"t":"spike","x":438.504,"y":0},
+    {"t":"spike","x":439.504,"y":0},
+    {"t":"block","x":442.626,"y":0,"w":3,"h":1},
+    {"t":"spike","x":443.626,"y":1},
+    {"t":"block","x":443.937,"y":0},
+    {"t":"spike","x":445.937,"y":0},
+    {"t":"spike","x":447.748,"y":0},
+    {"t":"spike","x":448.748,"y":0},
+    {"t":"spike","x":451.871,"y":0},
+    {"t":"orbY","x":452.371,"y":2},
+    {"t":"spike","x":452.871,"y":0},
+    {"t":"spike","x":453.871,"y":0},
+    {"t":"spike","x":459.304,"y":0},
+    {"t":"spike","x":460.304,"y":0},
+    {"t":"spike","x":463.426,"y":0},
+    {"t":"orbY","x":463.926,"y":2},
+    {"t":"spike","x":464.426,"y":0},
+    {"t":"spike","x":465.426,"y":0},
+    {"t":"spikeS","x":471.36,"y":0},
+    {"t":"spikeS","x":473.671,"y":0},
+    {"t":"spike","x":478.293,"y":0},
+    {"t":"spike","x":481.915,"y":0},
+    {"t":"orbY","x":482.415,"y":2},
+    {"t":"spike","x":482.915,"y":0},
+    {"t":"spike","x":483.915,"y":0},
+    {"t":"block","x":488.848,"y":0,"w":3,"h":1},
+    {"t":"spike","x":489.848,"y":1},
+    {"t":"spikeS","x":494.471,"y":0},
+    {"t":"pGravDown","x":519.743,"y":1},
+    {"t":"tBg17","x":520.393,"y":0},
+    {"t":"pBall","x":520.743,"y":1},
+    {"t":"spike","x":533.76,"y":0},
+    {"t":"spike","x":538.382,"y":0},
+    {"t":"block","x":542.004,"y":4,"w":3,"h":1},
+    {"t":"spike","x":547.626,"y":0},
+    {"t":"spike","x":551.748,"y":0},
+    {"t":"spike","x":552.748,"y":0},
+    {"t":"spike","x":556.871,"y":9,"r":2},
+    {"t":"spike","x":561.493,"y":9,"r":2},
+    {"t":"block","x":574.36,"y":6,"w":3,"h":1},
+    {"t":"spike","x":579.982,"y":0},
+    {"t":"block","x":583.604,"y":5,"w":3,"h":1},
+    {"t":"spike","x":588.726,"y":9,"r":2},
+    {"t":"spike","x":589.726,"y":9,"r":2},
+    {"t":"spike","x":597.971,"y":9,"r":2},
+    {"t":"spike","x":598.971,"y":9,"r":2},
+    {"t":"spike","x":602.593,"y":9,"r":2},
+    {"t":"spike","x":603.593,"y":9,"r":2},
+    {"t":"spike","x":612.337,"y":9,"r":2},
+    {"t":"block","x":625.204,"y":3,"w":3,"h":1},
+    {"t":"spike","x":630.826,"y":0},
+    {"t":"spike","x":635.448,"y":0},
+    {"t":"spike","x":639.571,"y":0},
+    {"t":"spike","x":640.571,"y":0},
+    {"t":"spike","x":644.693,"y":9,"r":2},
+    {"t":"block","x":667.654,"y":3,"w":3,"h":7},
+    {"t":"pGravDown","x":667.654,"y":1},
+    {"t":"pUfo","x":668.654,"y":1},
+    {"t":"block","x":681.671,"y":0,"w":1,"h":1},
+    {"t":"block","x":681.671,"y":5,"w":1,"h":5},
+    {"t":"spike","x":681.671,"y":1},
+    {"t":"block","x":686.293,"y":0,"w":1,"h":2},
+    {"t":"block","x":686.293,"y":6,"w":1,"h":4},
+    {"t":"block","x":690.915,"y":0,"w":1,"h":5},
+    {"t":"block","x":690.915,"y":9,"w":1,"h":1},
+    {"t":"block","x":695.537,"y":0,"w":1,"h":3},
+    {"t":"block","x":695.537,"y":7,"w":1,"h":3},
+    {"t":"spike","x":695.537,"y":6,"r":2},
+    {"t":"block","x":700.16,"y":0,"w":1,"h":3},
+    {"t":"block","x":700.16,"y":7,"w":1,"h":3},
+    {"t":"spike","x":700.16,"y":3},
+    {"t":"block","x":704.782,"y":0,"w":1,"h":3},
+    {"t":"block","x":704.782,"y":7,"w":1,"h":3},
+    {"t":"block","x":709.404,"y":0,"w":1,"h":5},
+    {"t":"block","x":709.404,"y":9,"w":1,"h":1},
+    {"t":"block","x":714.026,"y":0,"w":1,"h":6},
+    {"t":"block","x":718.648,"y":0,"w":1,"h":4},
+    {"t":"block","x":718.648,"y":8,"w":1,"h":2},
+    {"t":"block","x":723.271,"y":0,"w":1,"h":3},
+    {"t":"block","x":723.271,"y":7,"w":1,"h":3},
+    {"t":"spike","x":723.271,"y":3},
+    {"t":"spike","x":723.271,"y":6,"r":2},
+    {"t":"block","x":741.61,"y":3,"w":3,"h":7},
+    {"t":"pGravDown","x":741.61,"y":1},
+    {"t":"pWave","x":742.61,"y":1},
+    {"t":"block","x":755.626,"y":0,"w":1,"h":2},
+    {"t":"block","x":755.626,"y":5,"w":1,"h":5},
+    {"t":"block","x":760.248,"y":0,"w":1,"h":4},
+    {"t":"block","x":760.248,"y":7,"w":1,"h":3},
+    {"t":"coin","x":762,"y":6},
+    {"t":"block","x":764.871,"y":0,"w":1,"h":5},
+    {"t":"block","x":764.871,"y":8,"w":1,"h":2},
+    {"t":"block","x":769.493,"y":0,"w":1,"h":2},
+    {"t":"block","x":769.493,"y":5,"w":1,"h":5},
+    {"t":"block","x":774.115,"y":0,"w":1,"h":1},
+    {"t":"block","x":774.115,"y":4,"w":1,"h":6},
+    {"t":"block","x":778.737,"y":0,"w":1,"h":1},
+    {"t":"block","x":778.737,"y":4,"w":1,"h":6},
+    {"t":"block","x":783.36,"y":0,"w":1,"h":4},
+    {"t":"block","x":783.36,"y":7,"w":1,"h":3},
+    {"t":"block","x":787.982,"y":0,"w":1,"h":2},
+    {"t":"block","x":787.982,"y":5,"w":1,"h":5},
+    {"t":"block","x":792.604,"y":0,"w":1,"h":1},
+    {"t":"block","x":792.604,"y":4,"w":1,"h":6},
+    {"t":"block","x":797.226,"y":0,"w":1,"h":1},
+    {"t":"block","x":797.226,"y":4,"w":1,"h":6},
+    {"t":"block","x":815.565,"y":3,"w":3,"h":7},
+    {"t":"pGravDown","x":815.565,"y":1},
+    {"t":"tBg15","x":816.215,"y":0},
+    {"t":"pSpider","x":816.565,"y":1},
+    {"t":"spike","x":829.582,"y":0},
+    {"t":"spike","x":834.204,"y":0},
+    {"t":"block","x":837.826,"y":6,"w":3,"h":1},
+    {"t":"block","x":842.448,"y":4,"w":3,"h":1},
+    {"t":"spike","x":847.571,"y":9,"r":2},
+    {"t":"spike","x":848.571,"y":9,"r":2},
+    {"t":"spike","x":852.693,"y":0},
+    {"t":"block","x":856.315,"y":3,"w":3,"h":1},
+    {"t":"spike","x":861.937,"y":0},
+    {"t":"spike","x":866.06,"y":0},
+    {"t":"spike","x":867.06,"y":0},
+    {"t":"block","x":889.521,"y":3,"w":3,"h":7},
+    {"t":"pGravDown","x":889.521,"y":1},
+    {"t":"pDrill","x":890.521,"y":1},
+    {"t":"spike","x":903.537,"y":0},
+    {"t":"spike","x":908.16,"y":0},
+    {"t":"spike","x":912.282,"y":0},
+    {"t":"spike","x":913.282,"y":0},
+    {"t":"spike","x":917.404,"y":9,"r":2},
+    {"t":"spike","x":922.026,"y":0},
+    {"t":"spike","x":926.648,"y":9,"r":2},
+    {"t":"spike","x":931.271,"y":0},
+    {"t":"spike","x":935.393,"y":9,"r":2},
+    {"t":"spike","x":936.393,"y":9,"r":2},
+    {"t":"block","x":958.854,"y":3,"w":3,"h":7},
+    {"t":"pGravDown","x":958.854,"y":1},
+    {"t":"pCube","x":959.854,"y":1},
+    {"t":"pSpeed2","x":960.854,"y":1},
+    {"t":"dSkull","x":964.997,"y":7},
+    {"t":"tBg16","x":964.997,"y":0},
+    {"t":"spikeS","x":975.964,"y":0},
+    {"t":"spike","x":981.697,"y":0},
+    {"t":"spike","x":986.93,"y":0},
+    {"t":"spike","x":987.93,"y":0},
+    {"t":"block","x":992.164,"y":0},
+    {"t":"block","x":993.164,"y":0,"w":1,"h":2},
+    {"t":"spike","x":995.164,"y":0},
+    {"t":"spike","x":1004.13,"y":0},
+    {"t":"spike","x":1005.13,"y":0},
+    {"t":"spike","x":1010.364,"y":0},
+    {"t":"block","x":1015.097,"y":0},
+    {"t":"block","x":1016.097,"y":0,"w":1,"h":2},
+    {"t":"spike","x":1018.097,"y":0},
+    {"t":"block","x":1023.697,"y":0,"w":3,"h":1},
+    {"t":"spike","x":1024.697,"y":1},
+    {"t":"block","x":1025.564,"y":0},
+    {"t":"spike","x":1027.564,"y":0},
+    {"t":"pGravDown","x":1056.08,"y":1},
+    {"t":"pRobot","x":1057.08,"y":1},
+    {"t":"block","x":1071.43,"y":0},
+    {"t":"spike","x":1073.43,"y":0},
+    {"t":"coin","x":1077,"y":1},
+    {"t":"block","x":1077.164,"y":0},
+    {"t":"spike","x":1079.164,"y":0},
+    {"t":"spike","x":1084.397,"y":0},
+    {"t":"spike","x":1085.397,"y":0},
+    {"t":"spike","x":1090.13,"y":0},
+    {"t":"spike","x":1091.13,"y":0},
+    {"t":"spikeS","x":1096.364,"y":0},
+    {"t":"block","x":1102.097,"y":0,"w":1,"h":3},
+    {"t":"spike","x":1104.097,"y":0},
+    {"t":"spike","x":1104.964,"y":0},
+    {"t":"block","x":1110.697,"y":0,"w":1,"h":3},
+    {"t":"spike","x":1112.697,"y":0},
+    {"t":"block","x":1114.43,"y":0},
+    {"t":"spike","x":1116.43,"y":0},
+    {"t":"pGravDown","x":1147.814,"y":1},
+    {"t":"tBg17","x":1148.464,"y":0},
+    {"t":"pKite","x":1148.814,"y":1},
+    {"t":"block","x":1165.164,"y":0,"w":1,"h":3},
+    {"t":"block","x":1165.164,"y":6,"w":1,"h":4},
+    {"t":"block","x":1170.897,"y":0,"w":1,"h":1},
+    {"t":"block","x":1170.897,"y":4,"w":1,"h":6},
+    {"t":"spike","x":1170.897,"y":1},
+    {"t":"spike","x":1170.897,"y":3,"r":2},
+    {"t":"block","x":1176.63,"y":0,"w":1,"h":4},
+    {"t":"block","x":1176.63,"y":7,"w":1,"h":3},
+    {"t":"block","x":1182.364,"y":0,"w":1,"h":4},
+    {"t":"block","x":1182.364,"y":7,"w":1,"h":3},
+    {"t":"spike","x":1182.364,"y":4},
+    {"t":"block","x":1188.097,"y":0,"w":1,"h":3},
+    {"t":"block","x":1188.097,"y":6,"w":1,"h":4},
+    {"t":"spike","x":1188.097,"y":3},
+    {"t":"block","x":1193.83,"y":0,"w":1,"h":3},
+    {"t":"block","x":1193.83,"y":6,"w":1,"h":4},
+    {"t":"spike","x":1193.83,"y":3},
+    {"t":"block","x":1199.564,"y":0,"w":1,"h":5},
+    {"t":"block","x":1199.564,"y":8,"w":1,"h":2},
+    {"t":"block","x":1205.297,"y":0,"w":1,"h":3},
+    {"t":"block","x":1205.297,"y":6,"w":1,"h":4},
+    {"t":"block","x":1211.03,"y":0,"w":1,"h":2},
+    {"t":"block","x":1211.03,"y":5,"w":1,"h":5},
+    {"t":"spike","x":1211.03,"y":2},
+    {"t":"block","x":1233.814,"y":3,"w":3,"h":7},
+    {"t":"pGravDown","x":1233.814,"y":1},
+    {"t":"pCube","x":1234.814,"y":1},
+    {"t":"pSpeed3","x":1235.814,"y":1},
+    {"t":"block","x":1253.554,"y":0},
+    {"t":"block","x":1254.554,"y":0,"w":1,"h":2},
+    {"t":"spike","x":1256.554,"y":0},
+    {"t":"spike","x":1267.421,"y":0},
+    {"t":"orbY","x":1267.921,"y":2},
+    {"t":"spike","x":1268.421,"y":0},
+    {"t":"spike","x":1269.421,"y":0},
+    {"t":"block","x":1280.288,"y":0},
+    {"t":"spike","x":1282.288,"y":0},
+    {"t":"text","x":1282.788,"y":6,"s":"ALMOST DONE","z":2,"c":"#ffffff"},
+    {"t":"block","x":1287.221,"y":0},
+    {"t":"spike","x":1289.221,"y":0},
+    {"t":"spike","x":1295.654,"y":0},
+    {"t":"spike","x":1296.654,"y":0},
+    {"t":"spike","x":1299.621,"y":0},
+    {"t":"block","x":1304.554,"y":0},
+    {"t":"spike","x":1306.554,"y":0},
+    {"t":"spike","x":1310.021,"y":0},
+    {"t":"spikeS","x":1313.488,"y":0},
+    {"t":"block","x":1319.421,"y":0},
+    {"t":"block","x":1320.421,"y":0,"w":1,"h":2},
+    {"t":"spike","x":1322.421,"y":0},
+    {"t":"dStar","x":1352.121,"y":12}
   ]
 });
 </script>
