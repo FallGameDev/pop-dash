@@ -1003,6 +1003,10 @@ body.low-perf .logo, body.low-perf .keeper, body.low-perf .soc-icons, body.low-p
             <option value="record">Record</option>
           </select>
         </div>
+        <div id="row-flyforget" class="row hidden">
+          <div><b>Fly memory</b><div id="set-flymem" class="sub left"></div></div>
+          <button id="set-flyforget" class="btn red">Forget</button>
+        </div>
         <div id="row-recclear" class="row hidden">
           <div><b>Saved recordings</b><div id="set-reccount" class="sub left"></div></div>
           <button id="set-recclear" class="btn red">Clear</button>
@@ -2341,7 +2345,22 @@ body.low-perf .logo, body.low-perf .keeper, body.low-perf .soc-icons, body.low-p
   var RF_WIN = 16;
   var RF_QUIET = 3;      // Smoothed descending neuron spikes needed before the fly steers away from something
   var RF_MID = 4;            // Height the fly drifts toward when it sees nothing
-  N.realFly = function (level, seed) {
+  /* ------------------------------------------------------------------------
+     LEARNING FROM DYING (Fruit Fly type, jump parts).
+     mem = { deaths, spots: [ { x, jx, hold, n, ok } ] } is the fly's memory of one level. The game keeps it
+     between attempts and saves it. When the fly dies:
+       1. It gets a tiny SHOCK: a few milliseconds of current into every descending neuron. How strongly the
+          brain answers the shock (how many of them fire) sets how big the lesson is.
+       2. It remembers WHERE it died (a "spot"). It decides it did something wrong there, so it tries
+          something different next time: jump from a different place (jx) and hold the jump for a different
+          time (hold). A bigger shock reaction means a bigger change.
+       3. Next time it reaches the spot, the memory pushes on its eyes at jx, like a nervous feeling that says
+          "jump HERE". The brain's descending neurons then fire and the fly jumps.
+     If it gets past a spot alive, that spot is marked ok and kept as is. If it dies there again, it tries again.
+     The wiring itself does not change. The memory only adds a push on the eyes at the remembered place.
+     ------------------------------------------------------------------------ */
+  N.realFly = function (level, seed, mem) {
+    mem = mem || { deaths: 0, spots: [] };
     var D = RF.data, n = D.n, rowPtr = D.rowPtr, col = D.col, wt = D.wt;
     var rs = (seed >>> 0) || 1;
     function rnd() { rs = (rs * 1664525 + 1013904223) >>> 0; return rs / 4294967296; }
@@ -2351,7 +2370,7 @@ body.low-perf .logo, body.low-perf .keeper, body.low-perf .soc-icons, body.low-p
     var sbuf = [new Uint32Array(n), new Uint32Array(n), new Uint32Array(n)], scnt = [0, 0, 0], bt = 0;
     var rAll = new Uint16Array(RF_WIN), rL = new Uint16Array(RF_WIN), rR = new Uint16Array(RF_WIN), ri = 0;
     var sAll = 0, sL = 0, sR = 0, eL = 0, eR = 0;   // eL, eR: smoothed spike rates of the left/right eye groups (about 30 ms memory)
-    var uL = 0, uR = 0, acc = 0, ticks = 0, holdLeft = 0, cool = 0, pulse = 0;
+    var uL = 0, uR = 0, acc = 0, ticks = 0, holdLeft = 0, cool = 0, pulse = 0, lastJump = -9999, lastJumpX = 0, spotHold = 0, memPush = 0;
     var mood = 0.8 + 0.4 * rnd();                // Each attempt the eyes are a little more or less sensitive (it is a fly after all)
 
     function stimulate(eye, G) {
@@ -2398,7 +2417,7 @@ body.low-perf .logo, body.low-perf .keeper, body.low-perf .soc-icons, body.low-p
         for (var i = 0; i < list2.length; i++) {
           var o = list2[i]; if (o.cat !== 'hazard' && o.cat !== 'solid') continue;
           var b = o.box, dx = b.x0 - (sim.x + 0.4); if (dx < -0.2) continue;
-          if (b.y0 < sim.y + half + 0.1 && b.y1 > sim.y - half + 0.3) { var t = dx / spd; if (t < best) best = t; }
+          if (b.y0 < sim.y + half + 0.1 && b.y1 > sim.y - half + 0.3 - (sim.grounded ? 1.2 : 0)) { var t = dx / spd; if (t < best) best = t; }
         }
       }
       var u = best < RF_ON ? (RF_ON - best) / RF_ON : 0;
@@ -2427,7 +2446,15 @@ body.low-perf .logo, body.low-perf .keeper, body.low-perf .soc-icons, body.low-p
         ticks++;
         var half = sim.half(), mode = sim.mode, steer = !!FLY_STEER[mode];
         if (ticks < 30) return false;                             // The fly needs a moment to wake up.
-        if (ticks % 4 === 0) { if (steer) eyesSteer(sim, half); else eyesReflex(sim, half); }
+        if (ticks % 4 === 0) {
+          spotHold = 0; memPush = 0;                              // Remembered deaths: push on the eyes at the spot's jump place.
+          for (var q = 0; q < mem.spots.length; q++) {
+            var sp = mem.spots[q];
+            if (!sp.ok && sim.x > sp.x + 4) sp.ok = true;         // Got past it alive: that try worked.
+            if (Math.abs(sim.x - sp.jx) < 0.4) { memPush = 0.9; spotHold = sp.hold; }
+          }
+          if (steer) eyesSteer(sim, half); else { eyesReflex(sim, half); if (memPush > uL) { uL = memPush; uR = memPush; } }
+        }
         acc += 1000 / 240;                                        // One physics tick is about 4.17 ms of brain time.
         while (acc >= 1) { acc -= 1; brainStep(); }
         if (steer) {
@@ -2442,11 +2469,33 @@ body.low-perf .logo, body.low-perf .keeper, body.low-perf .soc-icons, body.low-p
         if (holdLeft > 0) { holdLeft--; return true; }
         if (cool > 0) cool--;
         if (sAll >= RF_K && cool === 0) {                         // Enough descending neurons fired: startle takeoff.
-          var h = FLY_HOLD[mode] || FLY_HOLD.cube; holdLeft = h[0] + Math.floor(rnd() * h[1]); cool = 50; return true;
+          var h = FLY_HOLD[mode] || FLY_HOLD.cube; holdLeft = h[0] + Math.floor(rnd() * h[1]) + spotHold; cool = 50; lastJump = ticks; lastJumpX = sim.x; return true;   // spotHold: a learned longer jump
         }
         return false;
       },
-      spikes: function () { return sAll; }
+      spikes: function () { return sAll; },
+
+      // The shock and the lesson. Call this once when the fly dies. Returns how many neurons the shock fired.
+      died: function (sim) {
+        var zap = 0, k, d;
+        for (d = 0; d < 10; d++) {                                // 10 ms of small current into every descending neuron
+          for (k = 0; k < n; k++) if (D.isDN[k]) { g[k] += 9; if (!act[k]) { act[k] = 1; list[na++] = k; } }
+          brainStep(); zap += (rAll[(ri + RF_WIN - 1) % RF_WIN]);
+        }
+        var mag = 0.15 + 0.01 * Math.min(zap, 20);                // Bigger reaction to the shock, bigger lesson
+        var jumped = ticks - lastJump < 240;                      // Did it jump in the last second?
+        var spot = null;                                          // (all deaths within 3 blocks of each other count as one spot)
+        for (var q = 0; q < mem.spots.length; q++) if (Math.abs(mem.spots[q].x - sim.x) < 3) spot = mem.spots[q];
+        if (!spot) { spot = { x: +sim.x.toFixed(2), jx: 0, hold: 0, n: 0, ok: false }; mem.spots.push(spot); }
+        // Where did the fly jump (or where should it have)? Then try a different place and a different hold.
+        var base = jumped ? lastJumpX : sim.x - PD.SPEEDS[sim.speed] * 0.3;
+        var spread = 1 + mag * 8;                                 // 2.2 to 3.8 blocks of change
+        spot.jx = +(base + (rnd() - 0.5) * 2 * spread).toFixed(2);
+        spot.hold = Math.floor(rnd() * 6) * 14;                   // 0 to 70 extra ticks of holding the jump
+        spot.n++; spot.ok = false;
+        mem.deaths++;
+        return zap;
+      }
     };
   };
 
@@ -3963,6 +4012,7 @@ PD.SONG_CREDITS = [['Level 5 music', 'Fearless Funk by DR MØB & Chris Linton (N
       stats: { deaths: 0, ballsEarned: 0, flawless: false },   // Counters used by achievements.
       ach: {},                            // Unlocked achievements: { id: time it was unlocked }
       settings: { music: 0.7, sfx: 0.8, lowPerf: false, showFps: false, nexus: false, practiceMusic: true, nexusType: 'regular' },
+      flyMemory: {},                      // Fruit Fly type: levelId -> { sig, deaths, spots } what the fly learned from dying (this device only)
       recordings: {},                     // Nexus "Record" type: levelId -> { sig, t: [ticks where the button changes] } (this device only)
       custom: []                          // Levels made in the editor.
     };
@@ -3990,6 +4040,7 @@ PD.SONG_CREDITS = [['Level 5 music', 'Fearless Funk by DR MØB & Chris Linton (N
     // Settings added later (old saves do not have them).
     data.settings = Object.assign({ music: 0.7, sfx: 0.8, lowPerf: false, showFps: false, nexus: false, practiceMusic: true, nexusType: 'regular' }, data.settings);
     if (!data.recordings) data.recordings = {};
+    if (!data.flyMemory) data.flyMemory = {};
     return data;
   };
 
@@ -4005,6 +4056,14 @@ PD.SONG_CREDITS = [['Level 5 music', 'Fearless Funk by DR MØB & Chris Linton (N
     return r && r.sig === sig && Array.isArray(r.t) ? r.t : null;
   };
   S.setRecording = function (id, sig, ticks) { data.recordings[id] = { sig: sig, t: ticks }; S.write(); };
+  // The fruit fly's memory of where it died on a level. A new level fingerprint means a fresh, empty memory.
+  S.getFlyMemory = function (id, sig) {
+    var m = data.flyMemory[id];
+    return m && m.sig === sig ? m : { sig: sig, deaths: 0, spots: [] };
+  };
+  S.saveFlyMemory = function (id, sig, mem) { mem.sig = sig; data.flyMemory[id] = mem; S.write(); };
+  S.flyMemoryCount = function () { return Object.keys(data.flyMemory || {}).length; };
+  S.clearFlyMemory = function () { data.flyMemory = {}; S.write(); };
   S.recordingCount = function () { return Object.keys(data.recordings || {}).length; };
   S.clearRecordings = function () { data.recordings = {}; S.write(); };
   S.afterWrite = null;                    // api.js sets this so changes get synced to the account.
@@ -4550,6 +4609,7 @@ PD.SONG_CREDITS = [['Level 5 music', 'Fearless Funk by DR MØB & Chris Linton (N
   var hold = false;                 // Is the jump button down right now?
   var nexusPlan = null, nexusTick = 0;   // NEXUS bot: the list of button choices and how many ticks have passed
   var botStep = null;               // Fruit Fly / Record playback: a function that gives the button for this tick
+  var botDied = null;               // Fruit Fly: called when the fly dies (the shock and the lesson)
   var simTick = 0;                  // How many physics ticks this attempt has run (used by recordings)
   var rec = null, recToggles = [];  // Record type: rec = { t, last } while the player is being recorded; recToggles = ticks where the button changed
   var last = 0, acc = 0, time = 0, frame = 0;
@@ -4684,7 +4744,7 @@ PD.SONG_CREDITS = [['Level 5 music', 'Fearless Funk by DR MØB & Chris Linton (N
     if (PD.Nexus.on && PD.Nexus.type !== 'record') hold = false;   // (Record type keeps your button: you may be the one playing)
     sim.prevHold = hold;
     // NEXUS: work out every button press for this attempt before it starts.
-    nexusPlan = null; nexusTick = 0; botStep = null; rec = null;
+    nexusPlan = null; nexusTick = 0; botStep = null; botDied = null; rec = null;
     simTick = cp ? (cp.tick || 0) : 0;
     var ntype = PD.Nexus.type || 'regular';
     var hudText = opts.practice ? 'PRACTICE' : (opts.test ? 'TEST' : '');
@@ -4693,10 +4753,16 @@ PD.SONG_CREDITS = [['Level 5 music', 'Fearless Funk by DR MØB & Chris Linton (N
       // While its data is still unzipping the toy fly stands in. Its wins never count.
       if (!PD.RealFly.ready) PD.RealFly.load();
       var seed = (Date.now() & 0xffffff) + attempt * 131;
-      var brain = PD.RealFly.ready ? PD.Nexus.realFly(level, seed) : PD.Nexus.fly(level, seed);
+      var flyMem = opts.test ? { deaths: 0, spots: [] } : PD.Save.getFlyMemory(level.data.id, recSig());   // What it learned from dying here
+      var brain = PD.RealFly.ready ? PD.Nexus.realFly(level, seed, flyMem) : PD.Nexus.fly(level, seed);
+      botDied = function () {                                   // Shock it, let it learn, and save the memory
+        if (!brain.died) return;
+        brain.died(sim);
+        if (!opts.test) PD.Save.saveFlyMemory(level.data.id, recSig(), flyMem);
+      };
       botStep = function () { return brain.step(sim); };
       nexusPlan = [];                                   // Any plan marks this run as a bot run.
-      hudText = PD.RealFly.ready ? 'FRUIT FLY' : 'FRUIT FLY (waking up)';
+      hudText = PD.RealFly.ready ? 'FRUIT FLY' + (flyMem.deaths ? ' - zapped ' + flyMem.deaths + 'x' : '') : 'FRUIT FLY (waking up)';
     } else if (PD.Nexus.on && ntype === 'record') {
       var saved = opts.test ? null : PD.Save.getRecording(level.data.id, recSig());
       if (saved) {
@@ -4894,6 +4960,7 @@ PD.SONG_CREDITS = [['Level 5 music', 'Fearless Funk by DR MØB & Chris Linton (N
   }
 
   function onDeath() {
+    if (botDied) botDied();               // Fruit Fly: tiny shock, then it remembers where it died
     A.sfx('die');
     if (!opts.practice || level.data.sync) A.stopMusic();
     burst(sim.x, sim.y, 26, icon.c1, 9, 0.8);
@@ -6332,7 +6399,7 @@ PD.FACES = {
   // Nexus type dropdown: show the saved choice, a short explanation, and (for Record) the Clear button.
   var NEXUS_DESC = {
     regular: 'The normal Nexus. It looks ahead with the game\'s own physics and plays almost perfectly.',
-    fly: 'Uses the real wiring of a fruit fly brain (16,318 neurons from the FlyWire map). It sees spikes and walls with its eyes and its brain cells decide when to jump. A fly brain was not made for this game, so it crashes a lot.',
+    fly: 'Uses the real wiring of a fruit fly brain (16,318 neurons from the FlyWire map). It sees spikes and walls with its eyes and its brain cells decide when to jump. A fly brain was not made for this game, so it crashes a lot. When it dies it gets a tiny shock, remembers the spot and tries something different there next time.',
     record: 'Play a level in normal or practice mode while this is on and the screen says RECORDING. When you beat it, your button presses are saved. Next time Nexus replays your recording.'
   };
   function renderNexusType() {
@@ -6341,6 +6408,10 @@ PD.FACES = {
     $('set-nexustype-desc').textContent = NEXUS_DESC[type];
     var n = S.recordingCount();
     $('row-recclear').classList.toggle('hidden', type !== 'record');
+    var fm = S.flyMemoryCount();
+    $('row-flyforget').classList.toggle('hidden', type !== 'fly');
+    $('set-flymem').textContent = fm ? 'Remembers where it died on ' + fm + ' level' + (fm === 1 ? '' : 's') + '. It gets a tiny shock each time it dies and tries something new there.' : 'It has not died yet, so it remembers nothing.';
+    $('set-flyforget').disabled = !fm;
     $('set-reccount').textContent = n ? n + ' level' + (n === 1 ? '' : 's') + ' recorded on this device.' : 'No recordings yet.';
     $('set-recclear').disabled = !n;
   }
@@ -6748,6 +6819,7 @@ PD.FACES = {
       var st = S.get().settings; st.nexusType = this.value; S.write();
       PD.Game.applySettings(); renderNexusType();
     };
+    $('set-flyforget').onclick = function () { S.clearFlyMemory(); renderNexusType(); PD.Game.toast('The fly forgot everything.'); };
     $('set-recclear').onclick = function () { S.clearRecordings(); renderNexusType(); PD.Game.toast('Recordings cleared.'); };
 
     // Nexus: the bot that plays for you
