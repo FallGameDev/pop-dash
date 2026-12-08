@@ -537,6 +537,9 @@ body.low-perf .pd-blk, body.low-perf .pd-sky::before, body.low-perf .ik-photo, b
 #set-general, #set-account { display: flex; flex-direction: column; gap: 14px; }
 .row .sub.left { text-align: left; }
 
+/* Nexus type dropdown sits on the right of its row */
+.row select { width: auto; flex: 0 0 auto; min-width: 150px; }
+
 /* On / off switch */
 .switch {
   position: relative; flex: 0 0 auto; width: 62px; height: 34px; padding: 0; cursor: pointer;
@@ -974,6 +977,11 @@ body.low-perf .logo, body.low-perf .keeper, body.low-perf .soc-icons, body.low-p
       <div id="set-general">
         <label class="row">Music <input id="set-music" type="range" min="0" max="1" step="0.05"></label>
         <label class="row">Sounds <input id="set-sfx" type="range" min="0" max="1" step="0.05"></label>
+        <!-- Practice music: when off, practice mode is silent instead of playing the calm practice tune -->
+        <div class="row">
+          <div><b>Practice music</b><div class="sub left">Plays a calm tune in practice mode. Turn it off to practice in silence. Levels that keep their own song in practice are not affected.</div></div>
+          <button id="set-practicemusic" class="switch" role="switch" aria-checked="true" aria-label="Practice music"></button>
+        </div>
         <div class="row">
           <div><b>Low performance mode</b><div class="sub left">A simpler background, fewer particles and no menu animations. Helps slow computers.</div></div>
           <button id="set-lowperf" class="switch" role="switch" aria-checked="false" aria-label="Low performance mode"></button>
@@ -985,6 +993,19 @@ body.low-perf .logo, body.low-perf .keeper, body.low-perf .soc-icons, body.low-p
         <div class="row">
           <div><b>Nexus</b><div class="sub left">A bot that plays every level for you. It looks ahead with the game's own physics, then presses the jump button for you. Pressing keys does nothing while it is on, and wins with Nexus do not count.</div></div>
           <button id="set-nexus" class="switch" role="switch" aria-checked="false" aria-label="Nexus bot"></button>
+        </div>
+        <!-- Nexus type: Regular Nexus (default), Fruit Fly (tiny made up fly brain) or Record (replays your own run) -->
+        <div class="row">
+          <div><b>Nexus type</b><div id="set-nexustype-desc" class="sub left"></div></div>
+          <select id="set-nexustype" aria-label="Nexus type">
+            <option value="regular">Regular Nexus</option>
+            <option value="fly">Fruit Fly</option>
+            <option value="record">Record</option>
+          </select>
+        </div>
+        <div id="row-recclear" class="row hidden">
+          <div><b>Saved recordings</b><div id="set-reccount" class="sub left"></div></div>
+          <button id="set-recclear" class="btn red">Clear</button>
         </div>
         <div class="row"><span>Erase all progress</span><button id="set-reset" class="btn red">Reset</button></div>
         <div class="help">
@@ -2155,6 +2176,100 @@ body.low-perf .logo, body.low-perf .keeper, body.low-perf .soc-icons, body.low-p
     return plan;
   };
   N.DECIDE = DECIDE;
+
+  /* ------------------------------------------------------------------------
+     FRUIT FLY brain (Nexus type "Fruit Fly").
+     A tiny made up fly brain, inspired by how real fly vision works. It is NOT smart and it
+     is NOT a copy of a real fly's brain (a real one has about 140,000 neurons, this has 3).
+       - Eyes: look at the lane ahead and measure how soon a spike or wall will arrive ("looming").
+       - Looming neuron: collects that signal and leaks a little each step, like a real neuron.
+         When its voltage passes the threshold it fires, and the fly takes off (escape reflex).
+       - Noise neuron: fires now and then for no reason (flies are jittery).
+       - Reaction time: the jump starts a few moments after the neuron fires.
+     In flying parts (ship, wave, kite, UFO) the fly just tries to stay level with the nearest open gap.
+     N.fly(level, seed) gives { step(sim) -> true/false }, one call per physics tick.
+     ------------------------------------------------------------------------ */
+  var FLY_STEER = { ship: 1, wave: 1, kite: 1, ufo: 1 };        // Modes where the fly steers its height.
+  var FLY_HOLD = { cube: [5, 5], ball: [3, 3], spider: [3, 3], robot: [14, 12], drill: [10, 8] };   // [shortest, extra] ticks of holding
+  N.fly = function (level, seed) {
+    var rs = (seed >>> 0) || 1;
+    function rnd() { rs = (rs * 1664525 + 1013904223) >>> 0; return rs / 4294967296; }
+    var V = 0;                  // Looming neuron voltage.
+    var cool = 0;               // Ticks before the neuron may fire again (refractory period).
+    var wait = -1;              // Ticks left before a decided jump actually starts (reaction time).
+    var holdLeft = 0;           // Ticks left to keep the button down.
+    var target = 5, ticks = 0, pulse = 0;
+
+    // Is something about to hit the fly? Returns the seconds until it arrives (9 if nothing).
+    function looming(sim, half) {
+      var spd = PD.SPEEDS[sim.speed], best = 9;
+      var c0 = Math.floor(sim.x), c1 = Math.floor(sim.x + spd * 0.7 + 1);
+      for (var c = c0; c <= c1; c++) {
+        var list = level.cols.get(c); if (!list) continue;
+        for (var i = 0; i < list.length; i++) {
+          var o = list[i];
+          if (o.cat !== 'hazard' && o.cat !== 'solid') continue;
+          var b = o.box, dx = b.x0 - (sim.x + 0.4);
+          if (dx < -0.2) continue;
+          if (b.y0 < sim.y + half + 0.1 && b.y1 > sim.y - half + 0.3) { var t = dx / spd; if (t < best) best = t; }
+        }
+      }
+      return best;
+    }
+
+    // Steering: pick the open height closest to where the fly is now (with some jitter).
+    function pickTarget(sim, half) {
+      var spd = PD.SPEEDS[sim.speed], x0 = sim.x, x1 = sim.x + spd * 0.55 + 1.5, bestY = sim.y, bestScore = 1e9;
+      for (var y = 1; y <= PD.CEIL - 1; y += 0.5) {
+        var ok = true;
+        for (var c = Math.floor(x0); c <= Math.floor(x1) && ok; c++) {
+          var list = level.cols.get(c); if (!list) continue;
+          for (var i = 0; i < list.length; i++) {
+            var o = list[i];
+            if (o.cat !== 'hazard' && o.cat !== 'solid') continue;
+            var b = o.box;
+            if (b.x1 > x0 && b.x0 < x1 && b.y0 < y + half + 0.2 && b.y1 > y - half - 0.2) { ok = false; break; }
+          }
+        }
+        if (!ok) continue;
+        var score = Math.abs(y - sim.y) + rnd() * 0.9;
+        if (score < bestScore) { bestScore = score; bestY = y; }
+      }
+      return bestY;
+    }
+
+    return {
+      step: function (sim) {
+        ticks++;
+        var half = sim.half(), mode = sim.mode;
+        if (ticks < 30) return false;                       // The fly needs a moment to wake up.
+        if (FLY_STEER[mode]) {
+          if (ticks % 10 === 0) target = pickTarget(sim, half);
+          if (mode === 'ufo') {                              // UFO hops: a short tap, then let go.
+            if (pulse > 0) { pulse--; return pulse > 5; }
+            if (sim.y < target - 0.3 && sim.vy < 3) { pulse = 9; return true; }
+            return false;
+          }
+          return sim.y < target + (rnd() - 0.5) * 0.3;       // Ship, wave, kite: climb if too low.
+        }
+        // Reflex parts: the looming neuron decides when to jump.
+        if (holdLeft > 0) { holdLeft--; return true; }
+        if (cool > 0) cool--;
+        if (ticks % 4 === 0) {                               // The eyes update 60 times a second.
+          var t = looming(sim, half);
+          var input = t < 0.4 ? (0.4 - t) * 2.4 : 0;
+          V = V * 0.5 + input + (rnd() - 0.5) * 0.7;         // Leak, add what the eyes saw, add noise.
+          if (V > 1 && cool === 0 && wait < 0) { wait = 1 + Math.floor(rnd() * 4); V = 0; cool = 50; }
+          if (input === 0 && rnd() < 0.0008 && cool === 0 && wait < 0) wait = 1;    // Noise neuron: a random jump.
+        }
+        if (wait >= 0) {
+          if (wait === 0) { var h = FLY_HOLD[mode] || FLY_HOLD.cube; holdLeft = h[0] + Math.floor(rnd() * h[1]); wait = -1; return true; }
+          wait--;
+        }
+        return false;
+      }
+    };
+  };
 
   /* ------------------------------------------------------------------------
      verify: can this level be beaten while collecting EVERY coin?
@@ -3667,7 +3782,8 @@ PD.SONG_CREDITS = [['Level 5 music', 'Fearless Funk by DR MØB & Chris Linton (N
       owned: {},                          // Icons bought in the shop, like { 'ship:5': true }
       stats: { deaths: 0, ballsEarned: 0, flawless: false },   // Counters used by achievements.
       ach: {},                            // Unlocked achievements: { id: time it was unlocked }
-      settings: { music: 0.7, sfx: 0.8, lowPerf: false, showFps: false, nexus: false },
+      settings: { music: 0.7, sfx: 0.8, lowPerf: false, showFps: false, nexus: false, practiceMusic: true, nexusType: 'regular' },
+      recordings: {},                     // Nexus "Record" type: levelId -> { sig, t: [ticks where the button changes] } (this device only)
       custom: []                          // Levels made in the editor.
     };
   }
@@ -3692,7 +3808,8 @@ PD.SONG_CREDITS = [['Level 5 music', 'Fearless Funk by DR MØB & Chris Linton (N
     if (!data.stats) data.stats = { deaths: 0, ballsEarned: 0, flawless: false };
     if (!data.ach) data.ach = {};
     // Settings added later (old saves do not have them).
-    data.settings = Object.assign({ music: 0.7, sfx: 0.8, lowPerf: false, showFps: false, nexus: false }, data.settings);
+    data.settings = Object.assign({ music: 0.7, sfx: 0.8, lowPerf: false, showFps: false, nexus: false, practiceMusic: true, nexusType: 'regular' }, data.settings);
+    if (!data.recordings) data.recordings = {};
     return data;
   };
 
@@ -3700,6 +3817,16 @@ PD.SONG_CREDITS = [['Level 5 music', 'Fearless Funk by DR MØB & Chris Linton (N
   function persist() {
     try { root.localStorage.setItem(KEY, JSON.stringify(data)); } catch (e) { /* Storage is full or blocked. */ }
   }
+  /* Nexus recordings. A recording is the list of physics ticks where the jump button changed
+     (down, up, down...). sig is a fingerprint of the level, so an edited level ignores old recordings.
+     Recordings stay on this device (they are not part of the account sync). */
+  S.getRecording = function (id, sig) {
+    var r = data.recordings && data.recordings[id];
+    return r && r.sig === sig && Array.isArray(r.t) ? r.t : null;
+  };
+  S.setRecording = function (id, sig, ticks) { data.recordings[id] = { sig: sig, t: ticks }; S.write(); };
+  S.recordingCount = function () { return Object.keys(data.recordings || {}).length; };
+  S.clearRecordings = function () { data.recordings = {}; S.write(); };
   S.afterWrite = null;                    // api.js sets this so changes get synced to the account.
   S.write = function () { persist(); if (S.afterWrite) S.afterWrite(); };
 
@@ -4242,6 +4369,9 @@ PD.SONG_CREDITS = [['Level 5 music', 'Fearless Funk by DR MØB & Chris Linton (N
   var level = null, sim = null, opts = {};
   var hold = false;                 // Is the jump button down right now?
   var nexusPlan = null, nexusTick = 0;   // NEXUS bot: the list of button choices and how many ticks have passed
+  var botStep = null;               // Fruit Fly / Record playback: a function that gives the button for this tick
+  var simTick = 0;                  // How many physics ticks this attempt has run (used by recordings)
+  var rec = null, recToggles = [];  // Record type: rec = { t, last } while the player is being recorded; recToggles = ticks where the button changed
   var last = 0, acc = 0, time = 0, frame = 0;
   var cam = { x: 0, y: -2 };
   var bg = { cur: '#1b1147', target: '#1b1147' }, blockColor = '#7c5cff';
@@ -4306,6 +4436,7 @@ PD.SONG_CREDITS = [['Level 5 music', 'Fearless Funk by DR MØB & Chris Linton (N
     var st = PD.Save.get().settings;
     lowPerf = !!st.lowPerf; fpsOn = !!st.showFps;
     PD.Nexus.on = !!st.nexus;          // Nexus bot on or off (takes effect on the next attempt)
+    PD.Nexus.type = st.nexusType || 'regular';   // 'regular', 'fly' (Fruit Fly) or 'record'
     R.lowPerf = lowPerf;
     root.document.body.classList.toggle('low-perf', lowPerf);
     fpsEl = fpsEl || root.document.getElementById('fps');
@@ -4343,7 +4474,11 @@ PD.SONG_CREDITS = [['Level 5 music', 'Fearless Funk by DR MØB & Chris Linton (N
     $('practice-bar').classList.toggle('hidden', !opts.practice);
     $('hud-mode').textContent = opts.practice ? 'PRACTICE' : (opts.test ? 'TEST' : '');
     // "sync" levels keep their own song in practice (beginAttempt starts it).
-    if (opts.practice && !level.data.sync) A.playMusic(PRACTICE_SONG, { calm: true });
+    // Practice music can be turned off in Settings (then practice is silent).
+    if (opts.practice && !level.data.sync) {
+      if (PD.Save.get().settings.practiceMusic !== false) A.playMusic(PRACTICE_SONG, { calm: true });
+      else A.stopMusic();
+    }
     beginAttempt();
   };
 
@@ -4365,16 +4500,43 @@ PD.SONG_CREDITS = [['Level 5 music', 'Fearless Funk by DR MØB & Chris Linton (N
     if (cp) { sim.setState(cp.state); bg.cur = bg.target = cp.bg; }
     else { sim.reset(); bg.cur = bg.target = level.data.bg || PD.BG_COLORS[0]; }
     // If the button is still held from the last try, do not count it as a new tap.
-    if (PD.Nexus.on) hold = false;
+    if (PD.Nexus.on && PD.Nexus.type !== 'record') hold = false;   // (Record type keeps your button: you may be the one playing)
     sim.prevHold = hold;
     // NEXUS: work out every button press for this attempt before it starts.
-    nexusPlan = null; nexusTick = 0;
-    if (PD.Nexus.on) {
+    nexusPlan = null; nexusTick = 0; botStep = null; rec = null;
+    simTick = cp ? (cp.tick || 0) : 0;
+    var ntype = PD.Nexus.type || 'regular';
+    var hudText = opts.practice ? 'PRACTICE' : (opts.test ? 'TEST' : '');
+    if (PD.Nexus.on && ntype === 'fly') {
+      // Fruit Fly: a tiny made up fly brain reacts to what it sees (see js/nexus.js). Its wins never count.
+      var brain = PD.Nexus.fly(level, (Date.now() & 0xffffff) + attempt * 131);
+      botStep = function () { return brain.step(sim); };
+      nexusPlan = [];                                   // Any plan marks this run as a bot run.
+      hudText = 'FRUIT FLY';
+    } else if (PD.Nexus.on && ntype === 'record') {
+      var saved = opts.test ? null : PD.Save.getRecording(level.data.id, recSig());
+      if (saved) {
+        // A recording exists: replay the saved button presses. The run is a bot run, so it never counts.
+        var ti = 0, cur = false;
+        botStep = function () {
+          while (ti < saved.length && saved[ti] <= simTick) { cur = !cur; ti++; }
+          return cur;
+        };
+        // Starting from a practice checkpoint: skip the presses that already happened.
+        while (ti < saved.length && saved[ti] < simTick) { cur = !cur; ti++; }
+        nexusPlan = [];
+        hudText = 'PLAYING RECORDING';
+      } else if (!opts.test) {
+        // No recording yet: the player plays and the button presses are recorded (normal or practice mode).
+        if (cp && cp.rec) { recToggles.length = cp.rec.n; rec = { last: cp.rec.last }; }
+        else if (!cp) { recToggles = []; rec = { last: false }; }
+        if (rec) { sim.prevHold = rec.last; hudText = 'RECORDING'; }
+      }
+    } else if (PD.Nexus.on) {
       nexusPlan = PD.Nexus.plan(level, sim, !cp);
-      $('hud-mode').textContent = nexusPlan ? 'NEXUS' : 'NEXUS: no path found';
-    } else {
-      $('hud-mode').textContent = opts.practice ? 'PRACTICE' : (opts.test ? 'TEST' : '');
+      hudText = nexusPlan ? 'NEXUS' : 'NEXUS: no path found';
     }
+    $('hud-mode').textContent = hudText;
     parts.length = 0; rings.length = 0; trail.length = 0; zips.length = 0;
     deadT = 0; winT = 0; cpClock = 0; shake = 0; acc = 0; syncWait = 0; synced = false;
     mirrorAmt = sim.mirror ? 1 : 0;
@@ -4420,7 +4582,7 @@ PD.SONG_CREDITS = [['Level 5 music', 'Fearless Funk by DR MØB & Chris Linton (N
   // ------------------------------------------------------------------------
   G.addCheckpoint = function (quiet) {
     if (state !== 'play' || !opts.practice || !sim || sim.dead || sim.won) return;
-    checkpoints.push({ state: sim.getState(), bg: bg.target });
+    checkpoints.push({ state: sim.getState(), bg: bg.target, tick: simTick, rec: rec ? { n: recToggles.length, last: rec.last } : null });
     cpClock = 0;
     if (!quiet) A.sfx('check');
   };
@@ -4474,8 +4636,11 @@ PD.SONG_CREDITS = [['Level 5 music', 'Fearless Funk by DR MØB & Chris Linton (N
       acc -= PD.TICK;
       if (sim.dead || sim.won) break;
       var h = hold;
-      if (nexusPlan) { var k = Math.floor(nexusTick / PD.Nexus.DECIDE); h = k < nexusPlan.length ? nexusPlan[k] : false; nexusTick++; }
+      if (botStep) h = botStep();
+      else if (nexusPlan) { var k = Math.floor(nexusTick / PD.Nexus.DECIDE); h = k < nexusPlan.length ? nexusPlan[k] : false; nexusTick++; }
+      if (rec) { if (h !== rec.last) { recToggles.push(simTick); rec.last = h; } }   // Record type: remember every button change
       sim.step(h);
+      simTick++;
       if (sim.events.length) { for (var i = 0; i < sim.events.length; i++) onEvent(sim.events[i]); sim.events.length = 0; }
     }
 
@@ -4563,7 +4728,16 @@ PD.SONG_CREDITS = [['Level 5 music', 'Fearless Funk by DR MØB & Chris Linton (N
     }
   }
 
+  // A fingerprint of the level, so a recording is only used on the same, unedited level.
+  function recSig() { return level.data.objects.length + ':' + Math.round(level.length * 10); }
+
   function onWin() {
+    // Record type: the player just beat the level, so keep their button presses for Nexus to replay.
+    if (rec && !opts.test) {
+      PD.Save.setRecording(level.data.id, recSig(), recToggles.slice());
+      rec = null;
+      toast('Recording saved! Nexus will replay it next time.');
+    }
     A.sfx('win');
     for (var i = 0; i < 6; i++) burst(sim.x + 2 + Math.random() * 6, 2 + Math.random() * 6, 18, PD.ICON_COLORS[i * 2], 8, 1.1);
     flash = 0.6;
@@ -5963,10 +6137,28 @@ PD.FACES = {
     var st = S.get().settings;
     $('set-music').value = st.music;
     $('set-sfx').value = st.sfx;
+    setSwitch($('set-practicemusic'), st.practiceMusic !== false);   // On unless the player turned it off.
     setSwitch($('set-lowperf'), st.lowPerf);
     setSwitch($('set-fps'), st.showFps);
     setSwitch($('set-nexus'), st.nexus);
+    renderNexusType();
     showSetTab(setTab);
+  }
+
+  // Nexus type dropdown: show the saved choice, a short explanation, and (for Record) the Clear button.
+  var NEXUS_DESC = {
+    regular: 'The normal Nexus. It looks ahead with the game\'s own physics and plays almost perfectly.',
+    fly: 'A tiny made up fly brain with 3 neurons. It reacts to spikes and walls rushing at it, so it is jumpy and crashes a lot. It is a toy, not a real fly brain.',
+    record: 'Play a level in normal or practice mode while this is on and the screen says RECORDING. When you beat it, your button presses are saved. Next time Nexus replays your recording.'
+  };
+  function renderNexusType() {
+    var st = S.get().settings, type = NEXUS_DESC[st.nexusType] ? st.nexusType : 'regular';
+    $('set-nexustype').value = type;
+    $('set-nexustype-desc').textContent = NEXUS_DESC[type];
+    var n = S.recordingCount();
+    $('row-recclear').classList.toggle('hidden', type !== 'record');
+    $('set-reccount').textContent = n ? n + ' level' + (n === 1 ? '' : 's') + ' recorded on this device.' : 'No recordings yet.';
+    $('set-recclear').disabled = !n;
   }
 
   function showSetTab(name) {
@@ -6354,6 +6546,10 @@ PD.FACES = {
     };
 
     // Low performance mode and the FPS counter
+    $('set-practicemusic').onclick = function () {
+      var st = S.get().settings; st.practiceMusic = !(st.practiceMusic !== false); S.write();
+      setSwitch(this, st.practiceMusic);
+    };
     $('set-lowperf').onclick = function () {
       var st = S.get().settings; st.lowPerf = !st.lowPerf; S.write();
       setSwitch(this, st.lowPerf); PD.Game.applySettings();
@@ -6362,6 +6558,13 @@ PD.FACES = {
       var st = S.get().settings; st.showFps = !st.showFps; S.write();
       setSwitch(this, st.showFps); PD.Game.applySettings();
     };
+
+    // Nexus type: Regular, Fruit Fly or Record
+    $('set-nexustype').onchange = function () {
+      var st = S.get().settings; st.nexusType = this.value; S.write();
+      PD.Game.applySettings(); renderNexusType();
+    };
+    $('set-recclear').onclick = function () { S.clearRecordings(); renderNexusType(); PD.Game.toast('Recordings cleared.'); };
 
     // Nexus: the bot that plays for you
     $('set-nexus').onclick = function () {
@@ -13402,6 +13605,8 @@ PD.registerLevel({
    The yellow wallpaper is the "backrooms" theme, the sky triggers dim the room in the breakdowns and light it on every drop.
    "sync" keeps the song and the level together. Every part was checked with the Nexus bot using hazards 0.15 blocks
    bigger than real, so there is always a little room for a human. The 3 secret coins sit off the safe path.
+   HARDER DEMON PASS: about 190 extra spikes and pillars were added on the beat grid in every part. Each one was kept only
+   if the Nexus bot could still beat the whole level (all 3 coins) with hazards 0.12 blocks bigger than real.
    Each object: t = type, x and y = grid position, w and h = size in blocks, r = turns. */
 PD.registerLevel({
   "id": "level9",
@@ -13423,395 +13628,3501 @@ PD.registerLevel({
     "scale": "minor"
   },
   "objects": [
-    {"t":"text","x":24,"y":7,"s":"BRAINROT","z":2.6,"c":"#ffffff"},
-    {"t":"block","x":39.182,"y":0,"w":1,"h":1},
-    {"t":"block","x":39.182,"y":7,"w":1,"h":3},
-    {"t":"block","x":43.804,"y":0,"w":1,"h":3},
-    {"t":"block","x":43.804,"y":9,"w":1,"h":1},
-    {"t":"block","x":53.048,"y":0,"w":1,"h":1},
-    {"t":"block","x":53.048,"y":7,"w":1,"h":3},
-    {"t":"block","x":57.671,"y":0,"w":1,"h":1},
-    {"t":"block","x":57.671,"y":7,"w":1,"h":3},
-    {"t":"block","x":66.915,"y":0,"w":1,"h":1},
-    {"t":"block","x":66.915,"y":7,"w":1,"h":3},
-    {"t":"block","x":71.537,"y":0,"w":1,"h":1},
-    {"t":"block","x":71.537,"y":7,"w":1,"h":3},
-    {"t":"coin","x":72,"y":5},
-    {"t":"block","x":80.782,"y":0,"w":1,"h":1},
-    {"t":"block","x":80.782,"y":7,"w":1,"h":3},
-    {"t":"block","x":85.404,"y":0,"w":1,"h":1},
-    {"t":"block","x":85.404,"y":7,"w":1,"h":3},
-    {"t":"block","x":94.648,"y":0,"w":1,"h":1},
-    {"t":"block","x":94.648,"y":7,"w":1,"h":3},
-    {"t":"block","x":99.271,"y":0,"w":1,"h":2},
-    {"t":"block","x":99.271,"y":8,"w":1,"h":2},
-    {"t":"block","x":108.515,"y":0,"w":1,"h":1},
-    {"t":"block","x":108.515,"y":7,"w":1,"h":3},
-    {"t":"block","x":113.137,"y":0,"w":1,"h":1},
-    {"t":"block","x":113.137,"y":5,"w":1,"h":5},
-    {"t":"block","x":117.76,"y":0,"w":1,"h":2},
-    {"t":"block","x":117.76,"y":6,"w":1,"h":4},
-    {"t":"block","x":122.382,"y":0,"w":1,"h":2},
-    {"t":"block","x":122.382,"y":6,"w":1,"h":4},
-    {"t":"block","x":127.004,"y":0,"w":1,"h":1},
-    {"t":"block","x":127.004,"y":5,"w":1,"h":5},
-    {"t":"spike","x":127.004,"y":1},
-    {"t":"block","x":131.626,"y":0,"w":1,"h":3},
-    {"t":"block","x":131.626,"y":7,"w":1,"h":3},
-    {"t":"spike","x":131.626,"y":3},
-    {"t":"spike","x":131.626,"y":6,"r":2},
-    {"t":"block","x":136.248,"y":0,"w":1,"h":3},
-    {"t":"block","x":136.248,"y":7,"w":1,"h":3},
-    {"t":"block","x":140.871,"y":0,"w":1,"h":1},
-    {"t":"block","x":140.871,"y":5,"w":1,"h":5},
-    {"t":"spike","x":140.871,"y":1},
-    {"t":"block","x":145.493,"y":0,"w":1,"h":4},
-    {"t":"block","x":145.493,"y":8,"w":1,"h":2},
-    {"t":"block","x":150.115,"y":0,"w":1,"h":3},
-    {"t":"block","x":150.115,"y":7,"w":1,"h":3},
-    {"t":"spike","x":150.115,"y":3},
-    {"t":"spike","x":150.115,"y":6,"r":2},
-    {"t":"block","x":154.737,"y":0,"w":1,"h":2},
-    {"t":"block","x":154.737,"y":6,"w":1,"h":4},
-    {"t":"block","x":159.36,"y":0,"w":1,"h":3},
-    {"t":"block","x":159.36,"y":7,"w":1,"h":3},
-    {"t":"spike","x":159.36,"y":6,"r":2},
-    {"t":"block","x":163.982,"y":0,"w":1,"h":4},
-    {"t":"block","x":163.982,"y":8,"w":1,"h":2},
-    {"t":"block","x":168.604,"y":0,"w":1,"h":5},
-    {"t":"block","x":168.604,"y":9,"w":1,"h":1},
-    {"t":"spike","x":168.604,"y":5},
-    {"t":"spike","x":168.604,"y":8,"r":2},
-    {"t":"block","x":173.226,"y":0,"w":1,"h":2},
-    {"t":"block","x":173.226,"y":6,"w":1,"h":4},
-    {"t":"spike","x":173.226,"y":2},
-    {"t":"block","x":177.848,"y":0,"w":1,"h":4},
-    {"t":"block","x":177.848,"y":8,"w":1,"h":2},
-    {"t":"spike","x":177.848,"y":7,"r":2},
-    {"t":"block","x":182.471,"y":0,"w":1,"h":1},
-    {"t":"block","x":182.471,"y":5,"w":1,"h":5},
-    {"t":"spike","x":182.471,"y":1},
-    {"t":"spike","x":182.471,"y":4,"r":2},
-    {"t":"block","x":186.593,"y":0,"w":2,"h":4},
-    {"t":"block","x":186.593,"y":7,"w":2,"h":3},
-    {"t":"block","x":191.215,"y":0,"w":2,"h":4},
-    {"t":"block","x":191.215,"y":7,"w":2,"h":3},
-    {"t":"block","x":195.837,"y":0,"w":2,"h":2},
-    {"t":"block","x":195.837,"y":5,"w":2,"h":5},
-    {"t":"spike","x":195.837,"y":2},
-    {"t":"spike","x":195.837,"y":4,"r":2},
-    {"t":"spike","x":196.837,"y":2},
-    {"t":"spike","x":196.837,"y":4,"r":2},
-    {"t":"block","x":200.46,"y":0,"w":2,"h":3},
-    {"t":"block","x":200.46,"y":6,"w":2,"h":4},
-    {"t":"spike","x":200.46,"y":5,"r":2},
-    {"t":"spike","x":201.46,"y":5,"r":2},
-    {"t":"block","x":205.082,"y":0,"w":2,"h":2},
-    {"t":"block","x":205.082,"y":5,"w":2,"h":5},
-    {"t":"spike","x":205.082,"y":2},
-    {"t":"spike","x":205.082,"y":4,"r":2},
-    {"t":"spike","x":206.082,"y":2},
-    {"t":"spike","x":206.082,"y":4,"r":2},
-    {"t":"block","x":223.921,"y":3,"w":3,"h":7},
-    {"t":"pGravDown","x":223.921,"y":1},
-    {"t":"tBg15","x":224.571,"y":0},
-    {"t":"pShip","x":224.921,"y":1},
-    {"t":"block","x":237.937,"y":0,"w":1,"h":1},
-    {"t":"block","x":237.937,"y":7,"w":1,"h":3},
-    {"t":"block","x":242.56,"y":0,"w":1,"h":1},
-    {"t":"block","x":242.56,"y":7,"w":1,"h":3},
-    {"t":"block","x":251.804,"y":0,"w":1,"h":2},
-    {"t":"block","x":251.804,"y":8,"w":1,"h":2},
-    {"t":"block","x":256.426,"y":0,"w":1,"h":2},
-    {"t":"block","x":256.426,"y":8,"w":1,"h":2},
-    {"t":"block","x":265.671,"y":0,"w":1,"h":2},
-    {"t":"block","x":265.671,"y":8,"w":1,"h":2},
-    {"t":"block","x":270.293,"y":0,"w":1,"h":2},
-    {"t":"block","x":270.293,"y":8,"w":1,"h":2},
-    {"t":"block","x":279.537,"y":0,"w":1,"h":4},
-    {"t":"block","x":284.16,"y":0,"w":1,"h":4},
-    {"t":"block","x":293.404,"y":0,"w":1,"h":4},
-    {"t":"block","x":298.026,"y":0,"w":1,"h":1},
-    {"t":"block","x":298.026,"y":5,"w":1,"h":5},
-    {"t":"spike","x":298.026,"y":1},
-    {"t":"spike","x":298.026,"y":4,"r":2},
-    {"t":"block","x":302.648,"y":0,"w":1,"h":3},
-    {"t":"block","x":302.648,"y":7,"w":1,"h":3},
-    {"t":"block","x":307.271,"y":0,"w":1,"h":5},
-    {"t":"block","x":307.271,"y":9,"w":1,"h":1},
-    {"t":"block","x":311.893,"y":0,"w":1,"h":5},
-    {"t":"block","x":311.893,"y":9,"w":1,"h":1},
-    {"t":"block","x":316.515,"y":0,"w":1,"h":6},
-    {"t":"spike","x":316.515,"y":6},
-    {"t":"block","x":321.137,"y":0,"w":1,"h":6},
-    {"t":"spike","x":321.137,"y":6},
-    {"t":"block","x":325.76,"y":0,"w":1,"h":6},
-    {"t":"block","x":330.382,"y":0,"w":1,"h":4},
-    {"t":"block","x":330.382,"y":8,"w":1,"h":2},
-    {"t":"spike","x":330.382,"y":7,"r":2},
-    {"t":"block","x":335.004,"y":0,"w":1,"h":4},
-    {"t":"block","x":335.004,"y":8,"w":1,"h":2},
-    {"t":"spike","x":335.004,"y":7,"r":2},
-    {"t":"block","x":339.626,"y":0,"w":1,"h":5},
-    {"t":"block","x":339.626,"y":9,"w":1,"h":1},
-    {"t":"block","x":344.248,"y":0,"w":1,"h":6},
-    {"t":"block","x":348.871,"y":0,"w":1,"h":4},
-    {"t":"block","x":348.871,"y":8,"w":1,"h":2},
-    {"t":"spike","x":348.871,"y":4},
-    {"t":"spike","x":348.871,"y":7,"r":2},
-    {"t":"block","x":367.21,"y":3,"w":3,"h":7},
-    {"t":"pGravDown","x":367.21,"y":1},
-    {"t":"pCube","x":368.21,"y":1},
-    {"t":"tBg16","x":372.482,"y":0},
-    {"t":"spike","x":380.726,"y":0},
-    {"t":"spike","x":381.726,"y":0},
-    {"t":"text","x":381.726,"y":6,"s":"TETO TIME","z":2.2,"c":"#ffffff"},
-    {"t":"spike","x":385.848,"y":0},
-    {"t":"spikeS","x":390.471,"y":0},
-    {"t":"spikeS","x":395.093,"y":0},
-    {"t":"block","x":398.715,"y":0},
-    {"t":"block","x":399.715,"y":0,"w":1,"h":2},
-    {"t":"spike","x":401.715,"y":0},
-    {"t":"block","x":407.96,"y":0},
-    {"t":"block","x":408.96,"y":0,"w":1,"h":2},
-    {"t":"spike","x":410.96,"y":0},
-    {"t":"block","x":417.204,"y":0},
-    {"t":"block","x":418.204,"y":0,"w":1,"h":2},
-    {"t":"spike","x":420.204,"y":0},
-    {"t":"spikeS","x":427.448,"y":0},
-    {"t":"block","x":431.071,"y":0,"w":3,"h":1},
-    {"t":"spike","x":432.071,"y":1},
-    {"t":"spike","x":434.382,"y":0},
-    {"t":"spike","x":438.504,"y":0},
-    {"t":"spike","x":439.504,"y":0},
-    {"t":"block","x":442.626,"y":0,"w":3,"h":1},
-    {"t":"spike","x":443.626,"y":1},
-    {"t":"block","x":443.937,"y":0},
-    {"t":"spike","x":445.937,"y":0},
-    {"t":"spike","x":447.748,"y":0},
-    {"t":"spike","x":448.748,"y":0},
-    {"t":"spike","x":451.871,"y":0},
-    {"t":"orbY","x":452.371,"y":2},
-    {"t":"spike","x":452.871,"y":0},
-    {"t":"spike","x":453.871,"y":0},
-    {"t":"spike","x":459.304,"y":0},
-    {"t":"spike","x":460.304,"y":0},
-    {"t":"spike","x":463.426,"y":0},
-    {"t":"orbY","x":463.926,"y":2},
-    {"t":"spike","x":464.426,"y":0},
-    {"t":"spike","x":465.426,"y":0},
-    {"t":"spikeS","x":471.36,"y":0},
-    {"t":"spikeS","x":473.671,"y":0},
-    {"t":"spike","x":478.293,"y":0},
-    {"t":"spike","x":481.915,"y":0},
-    {"t":"orbY","x":482.415,"y":2},
-    {"t":"spike","x":482.915,"y":0},
-    {"t":"spike","x":483.915,"y":0},
-    {"t":"block","x":488.848,"y":0,"w":3,"h":1},
-    {"t":"spike","x":489.848,"y":1},
-    {"t":"spikeS","x":494.471,"y":0},
-    {"t":"pGravDown","x":519.743,"y":1},
-    {"t":"tBg17","x":520.393,"y":0},
-    {"t":"pBall","x":520.743,"y":1},
-    {"t":"spike","x":533.76,"y":0},
-    {"t":"spike","x":538.382,"y":0},
-    {"t":"block","x":542.004,"y":4,"w":3,"h":1},
-    {"t":"spike","x":547.626,"y":0},
-    {"t":"spike","x":551.748,"y":0},
-    {"t":"spike","x":552.748,"y":0},
-    {"t":"spike","x":556.871,"y":9,"r":2},
-    {"t":"spike","x":561.493,"y":9,"r":2},
-    {"t":"block","x":574.36,"y":6,"w":3,"h":1},
-    {"t":"spike","x":579.982,"y":0},
-    {"t":"block","x":583.604,"y":5,"w":3,"h":1},
-    {"t":"spike","x":588.726,"y":9,"r":2},
-    {"t":"spike","x":589.726,"y":9,"r":2},
-    {"t":"spike","x":597.971,"y":9,"r":2},
-    {"t":"spike","x":598.971,"y":9,"r":2},
-    {"t":"spike","x":602.593,"y":9,"r":2},
-    {"t":"spike","x":603.593,"y":9,"r":2},
-    {"t":"spike","x":612.337,"y":9,"r":2},
-    {"t":"block","x":625.204,"y":3,"w":3,"h":1},
-    {"t":"spike","x":630.826,"y":0},
-    {"t":"spike","x":635.448,"y":0},
-    {"t":"spike","x":639.571,"y":0},
-    {"t":"spike","x":640.571,"y":0},
-    {"t":"spike","x":644.693,"y":9,"r":2},
-    {"t":"block","x":667.654,"y":3,"w":3,"h":7},
-    {"t":"pGravDown","x":667.654,"y":1},
-    {"t":"pUfo","x":668.654,"y":1},
-    {"t":"block","x":681.671,"y":0,"w":1,"h":1},
-    {"t":"block","x":681.671,"y":5,"w":1,"h":5},
-    {"t":"spike","x":681.671,"y":1},
-    {"t":"block","x":686.293,"y":0,"w":1,"h":2},
-    {"t":"block","x":686.293,"y":6,"w":1,"h":4},
-    {"t":"block","x":690.915,"y":0,"w":1,"h":5},
-    {"t":"block","x":690.915,"y":9,"w":1,"h":1},
-    {"t":"block","x":695.537,"y":0,"w":1,"h":3},
-    {"t":"block","x":695.537,"y":7,"w":1,"h":3},
-    {"t":"spike","x":695.537,"y":6,"r":2},
-    {"t":"block","x":700.16,"y":0,"w":1,"h":3},
-    {"t":"block","x":700.16,"y":7,"w":1,"h":3},
-    {"t":"spike","x":700.16,"y":3},
-    {"t":"block","x":704.782,"y":0,"w":1,"h":3},
-    {"t":"block","x":704.782,"y":7,"w":1,"h":3},
-    {"t":"block","x":709.404,"y":0,"w":1,"h":5},
-    {"t":"block","x":709.404,"y":9,"w":1,"h":1},
-    {"t":"block","x":714.026,"y":0,"w":1,"h":6},
-    {"t":"block","x":718.648,"y":0,"w":1,"h":4},
-    {"t":"block","x":718.648,"y":8,"w":1,"h":2},
-    {"t":"block","x":723.271,"y":0,"w":1,"h":3},
-    {"t":"block","x":723.271,"y":7,"w":1,"h":3},
-    {"t":"spike","x":723.271,"y":3},
-    {"t":"spike","x":723.271,"y":6,"r":2},
-    {"t":"block","x":741.61,"y":3,"w":3,"h":7},
-    {"t":"pGravDown","x":741.61,"y":1},
-    {"t":"pWave","x":742.61,"y":1},
-    {"t":"block","x":755.626,"y":0,"w":1,"h":2},
-    {"t":"block","x":755.626,"y":5,"w":1,"h":5},
-    {"t":"block","x":760.248,"y":0,"w":1,"h":4},
-    {"t":"block","x":760.248,"y":7,"w":1,"h":3},
-    {"t":"coin","x":762,"y":6},
-    {"t":"block","x":764.871,"y":0,"w":1,"h":5},
-    {"t":"block","x":764.871,"y":8,"w":1,"h":2},
-    {"t":"block","x":769.493,"y":0,"w":1,"h":2},
-    {"t":"block","x":769.493,"y":5,"w":1,"h":5},
-    {"t":"block","x":774.115,"y":0,"w":1,"h":1},
-    {"t":"block","x":774.115,"y":4,"w":1,"h":6},
-    {"t":"block","x":778.737,"y":0,"w":1,"h":1},
-    {"t":"block","x":778.737,"y":4,"w":1,"h":6},
-    {"t":"block","x":783.36,"y":0,"w":1,"h":4},
-    {"t":"block","x":783.36,"y":7,"w":1,"h":3},
-    {"t":"block","x":787.982,"y":0,"w":1,"h":2},
-    {"t":"block","x":787.982,"y":5,"w":1,"h":5},
-    {"t":"block","x":792.604,"y":0,"w":1,"h":1},
-    {"t":"block","x":792.604,"y":4,"w":1,"h":6},
-    {"t":"block","x":797.226,"y":0,"w":1,"h":1},
-    {"t":"block","x":797.226,"y":4,"w":1,"h":6},
-    {"t":"block","x":815.565,"y":3,"w":3,"h":7},
-    {"t":"pGravDown","x":815.565,"y":1},
-    {"t":"tBg15","x":816.215,"y":0},
-    {"t":"pSpider","x":816.565,"y":1},
-    {"t":"spike","x":829.582,"y":0},
-    {"t":"spike","x":834.204,"y":0},
-    {"t":"block","x":837.826,"y":6,"w":3,"h":1},
-    {"t":"block","x":842.448,"y":4,"w":3,"h":1},
-    {"t":"spike","x":847.571,"y":9,"r":2},
-    {"t":"spike","x":848.571,"y":9,"r":2},
-    {"t":"spike","x":852.693,"y":0},
-    {"t":"block","x":856.315,"y":3,"w":3,"h":1},
-    {"t":"spike","x":861.937,"y":0},
-    {"t":"spike","x":866.06,"y":0},
-    {"t":"spike","x":867.06,"y":0},
-    {"t":"block","x":889.521,"y":3,"w":3,"h":7},
-    {"t":"pGravDown","x":889.521,"y":1},
-    {"t":"pDrill","x":890.521,"y":1},
-    {"t":"spike","x":903.537,"y":0},
-    {"t":"spike","x":908.16,"y":0},
-    {"t":"spike","x":912.282,"y":0},
-    {"t":"spike","x":913.282,"y":0},
-    {"t":"spike","x":917.404,"y":9,"r":2},
-    {"t":"spike","x":922.026,"y":0},
-    {"t":"spike","x":926.648,"y":9,"r":2},
-    {"t":"spike","x":931.271,"y":0},
-    {"t":"spike","x":935.393,"y":9,"r":2},
-    {"t":"spike","x":936.393,"y":9,"r":2},
-    {"t":"block","x":958.854,"y":3,"w":3,"h":7},
-    {"t":"pGravDown","x":958.854,"y":1},
-    {"t":"pCube","x":959.854,"y":1},
-    {"t":"pSpeed2","x":960.854,"y":1},
-    {"t":"dSkull","x":964.997,"y":7},
-    {"t":"tBg16","x":964.997,"y":0},
-    {"t":"spikeS","x":975.964,"y":0},
-    {"t":"spike","x":981.697,"y":0},
-    {"t":"spike","x":986.93,"y":0},
-    {"t":"spike","x":987.93,"y":0},
-    {"t":"block","x":992.164,"y":0},
-    {"t":"block","x":993.164,"y":0,"w":1,"h":2},
-    {"t":"spike","x":995.164,"y":0},
-    {"t":"spike","x":1004.13,"y":0},
-    {"t":"spike","x":1005.13,"y":0},
-    {"t":"spike","x":1010.364,"y":0},
-    {"t":"block","x":1015.097,"y":0},
-    {"t":"block","x":1016.097,"y":0,"w":1,"h":2},
-    {"t":"spike","x":1018.097,"y":0},
-    {"t":"block","x":1023.697,"y":0,"w":3,"h":1},
-    {"t":"spike","x":1024.697,"y":1},
-    {"t":"block","x":1025.564,"y":0},
-    {"t":"spike","x":1027.564,"y":0},
-    {"t":"pGravDown","x":1056.08,"y":1},
-    {"t":"pRobot","x":1057.08,"y":1},
-    {"t":"block","x":1071.43,"y":0},
-    {"t":"spike","x":1073.43,"y":0},
-    {"t":"coin","x":1077,"y":1},
-    {"t":"block","x":1077.164,"y":0},
-    {"t":"spike","x":1079.164,"y":0},
-    {"t":"spike","x":1084.397,"y":0},
-    {"t":"spike","x":1085.397,"y":0},
-    {"t":"spike","x":1090.13,"y":0},
-    {"t":"spike","x":1091.13,"y":0},
-    {"t":"spikeS","x":1096.364,"y":0},
-    {"t":"block","x":1102.097,"y":0,"w":1,"h":3},
-    {"t":"spike","x":1104.097,"y":0},
-    {"t":"spike","x":1104.964,"y":0},
-    {"t":"block","x":1110.697,"y":0,"w":1,"h":3},
-    {"t":"spike","x":1112.697,"y":0},
-    {"t":"block","x":1114.43,"y":0},
-    {"t":"spike","x":1116.43,"y":0},
-    {"t":"pGravDown","x":1147.814,"y":1},
-    {"t":"tBg17","x":1148.464,"y":0},
-    {"t":"pKite","x":1148.814,"y":1},
-    {"t":"block","x":1165.164,"y":0,"w":1,"h":3},
-    {"t":"block","x":1165.164,"y":6,"w":1,"h":4},
-    {"t":"block","x":1170.897,"y":0,"w":1,"h":1},
-    {"t":"block","x":1170.897,"y":4,"w":1,"h":6},
-    {"t":"spike","x":1170.897,"y":1},
-    {"t":"spike","x":1170.897,"y":3,"r":2},
-    {"t":"block","x":1176.63,"y":0,"w":1,"h":4},
-    {"t":"block","x":1176.63,"y":7,"w":1,"h":3},
-    {"t":"block","x":1182.364,"y":0,"w":1,"h":4},
-    {"t":"block","x":1182.364,"y":7,"w":1,"h":3},
-    {"t":"spike","x":1182.364,"y":4},
-    {"t":"block","x":1188.097,"y":0,"w":1,"h":3},
-    {"t":"block","x":1188.097,"y":6,"w":1,"h":4},
-    {"t":"spike","x":1188.097,"y":3},
-    {"t":"block","x":1193.83,"y":0,"w":1,"h":3},
-    {"t":"block","x":1193.83,"y":6,"w":1,"h":4},
-    {"t":"spike","x":1193.83,"y":3},
-    {"t":"block","x":1199.564,"y":0,"w":1,"h":5},
-    {"t":"block","x":1199.564,"y":8,"w":1,"h":2},
-    {"t":"block","x":1205.297,"y":0,"w":1,"h":3},
-    {"t":"block","x":1205.297,"y":6,"w":1,"h":4},
-    {"t":"block","x":1211.03,"y":0,"w":1,"h":2},
-    {"t":"block","x":1211.03,"y":5,"w":1,"h":5},
-    {"t":"spike","x":1211.03,"y":2},
-    {"t":"block","x":1233.814,"y":3,"w":3,"h":7},
-    {"t":"pGravDown","x":1233.814,"y":1},
-    {"t":"pCube","x":1234.814,"y":1},
-    {"t":"pSpeed3","x":1235.814,"y":1},
-    {"t":"block","x":1253.554,"y":0},
-    {"t":"block","x":1254.554,"y":0,"w":1,"h":2},
-    {"t":"spike","x":1256.554,"y":0},
-    {"t":"spike","x":1267.421,"y":0},
-    {"t":"orbY","x":1267.921,"y":2},
-    {"t":"spike","x":1268.421,"y":0},
-    {"t":"spike","x":1269.421,"y":0},
-    {"t":"block","x":1280.288,"y":0},
-    {"t":"spike","x":1282.288,"y":0},
-    {"t":"text","x":1282.788,"y":6,"s":"ALMOST DONE","z":2,"c":"#ffffff"},
-    {"t":"block","x":1287.221,"y":0},
-    {"t":"spike","x":1289.221,"y":0},
-    {"t":"spike","x":1295.654,"y":0},
-    {"t":"spike","x":1296.654,"y":0},
-    {"t":"spike","x":1299.621,"y":0},
-    {"t":"block","x":1304.554,"y":0},
-    {"t":"spike","x":1306.554,"y":0},
-    {"t":"spike","x":1310.021,"y":0},
-    {"t":"spikeS","x":1313.488,"y":0},
-    {"t":"block","x":1319.421,"y":0},
-    {"t":"block","x":1320.421,"y":0,"w":1,"h":2},
-    {"t":"spike","x":1322.421,"y":0},
-    {"t":"dStar","x":1352.121,"y":12}
+    {
+      "t": "text",
+      "x": 24,
+      "y": 7,
+      "s": "BRAINROT",
+      "z": 2.6,
+      "c": "#ffffff"
+    },
+    {
+      "t": "block",
+      "x": 39.182,
+      "y": 0,
+      "w": 1,
+      "h": 1
+    },
+    {
+      "t": "block",
+      "x": 39.182,
+      "y": 7,
+      "w": 1,
+      "h": 3
+    },
+    {
+      "t": "block",
+      "x": 41.493,
+      "y": 0,
+      "w": 1,
+      "h": 2
+    },
+    {
+      "t": "block",
+      "x": 43.804,
+      "y": 0,
+      "w": 1,
+      "h": 3
+    },
+    {
+      "t": "block",
+      "x": 43.804,
+      "y": 9,
+      "w": 1,
+      "h": 1
+    },
+    {
+      "t": "block",
+      "x": 46.115,
+      "y": 9,
+      "w": 1,
+      "h": 1
+    },
+    {
+      "t": "block",
+      "x": 48.426,
+      "y": 0,
+      "w": 1,
+      "h": 1
+    },
+    {
+      "t": "spike",
+      "x": 50.737,
+      "y": 0
+    },
+    {
+      "t": "block",
+      "x": 53.048,
+      "y": 0,
+      "w": 1,
+      "h": 1
+    },
+    {
+      "t": "block",
+      "x": 53.048,
+      "y": 7,
+      "w": 1,
+      "h": 3
+    },
+    {
+      "t": "block",
+      "x": 55.36,
+      "y": 0,
+      "w": 1,
+      "h": 2
+    },
+    {
+      "t": "block",
+      "x": 57.671,
+      "y": 0,
+      "w": 1,
+      "h": 1
+    },
+    {
+      "t": "block",
+      "x": 57.671,
+      "y": 7,
+      "w": 1,
+      "h": 3
+    },
+    {
+      "t": "block",
+      "x": 59.982,
+      "y": 8,
+      "w": 1,
+      "h": 1
+    },
+    {
+      "t": "block",
+      "x": 62.293,
+      "y": 0,
+      "w": 1,
+      "h": 1
+    },
+    {
+      "t": "spike",
+      "x": 64.604,
+      "y": 0
+    },
+    {
+      "t": "block",
+      "x": 66.915,
+      "y": 0,
+      "w": 1,
+      "h": 1
+    },
+    {
+      "t": "block",
+      "x": 66.915,
+      "y": 7,
+      "w": 1,
+      "h": 3
+    },
+    {
+      "t": "spike",
+      "x": 69.226,
+      "y": 9,
+      "r": 2
+    },
+    {
+      "t": "block",
+      "x": 71.537,
+      "y": 0,
+      "w": 1,
+      "h": 1
+    },
+    {
+      "t": "block",
+      "x": 71.537,
+      "y": 7,
+      "w": 1,
+      "h": 3
+    },
+    {
+      "t": "coin",
+      "x": 72,
+      "y": 5
+    },
+    {
+      "t": "block",
+      "x": 73.848,
+      "y": 9,
+      "w": 1,
+      "h": 1
+    },
+    {
+      "t": "spike",
+      "x": 76.16,
+      "y": 0
+    },
+    {
+      "t": "block",
+      "x": 78.471,
+      "y": 0,
+      "w": 1,
+      "h": 1
+    },
+    {
+      "t": "block",
+      "x": 80.782,
+      "y": 0,
+      "w": 1,
+      "h": 1
+    },
+    {
+      "t": "block",
+      "x": 80.782,
+      "y": 7,
+      "w": 1,
+      "h": 3
+    },
+    {
+      "t": "block",
+      "x": 83.093,
+      "y": 0,
+      "w": 1,
+      "h": 2
+    },
+    {
+      "t": "block",
+      "x": 85.404,
+      "y": 0,
+      "w": 1,
+      "h": 1
+    },
+    {
+      "t": "block",
+      "x": 85.404,
+      "y": 7,
+      "w": 1,
+      "h": 3
+    },
+    {
+      "t": "block",
+      "x": 87.715,
+      "y": 0,
+      "w": 1,
+      "h": 1
+    },
+    {
+      "t": "spike",
+      "x": 90.026,
+      "y": 0
+    },
+    {
+      "t": "spike",
+      "x": 92.337,
+      "y": 0
+    },
+    {
+      "t": "block",
+      "x": 94.648,
+      "y": 0,
+      "w": 1,
+      "h": 1
+    },
+    {
+      "t": "block",
+      "x": 94.648,
+      "y": 7,
+      "w": 1,
+      "h": 3
+    },
+    {
+      "t": "block",
+      "x": 99.271,
+      "y": 0,
+      "w": 1,
+      "h": 2
+    },
+    {
+      "t": "block",
+      "x": 99.271,
+      "y": 8,
+      "w": 1,
+      "h": 2
+    },
+    {
+      "t": "block",
+      "x": 101.582,
+      "y": 9,
+      "w": 1,
+      "h": 1
+    },
+    {
+      "t": "block",
+      "x": 106.204,
+      "y": 7,
+      "w": 1,
+      "h": 2
+    },
+    {
+      "t": "block",
+      "x": 108.515,
+      "y": 0,
+      "w": 1,
+      "h": 1
+    },
+    {
+      "t": "block",
+      "x": 108.515,
+      "y": 7,
+      "w": 1,
+      "h": 3
+    },
+    {
+      "t": "block",
+      "x": 110.826,
+      "y": 8,
+      "w": 1,
+      "h": 2
+    },
+    {
+      "t": "block",
+      "x": 113.137,
+      "y": 0,
+      "w": 1,
+      "h": 1
+    },
+    {
+      "t": "block",
+      "x": 113.137,
+      "y": 5,
+      "w": 1,
+      "h": 5
+    },
+    {
+      "t": "block",
+      "x": 117.76,
+      "y": 0,
+      "w": 1,
+      "h": 2
+    },
+    {
+      "t": "block",
+      "x": 117.76,
+      "y": 6,
+      "w": 1,
+      "h": 4
+    },
+    {
+      "t": "block",
+      "x": 122.382,
+      "y": 0,
+      "w": 1,
+      "h": 2
+    },
+    {
+      "t": "block",
+      "x": 122.382,
+      "y": 6,
+      "w": 1,
+      "h": 4
+    },
+    {
+      "t": "spike",
+      "x": 124.693,
+      "y": 9,
+      "r": 2
+    },
+    {
+      "t": "block",
+      "x": 127.004,
+      "y": 0,
+      "w": 1,
+      "h": 1
+    },
+    {
+      "t": "block",
+      "x": 127.004,
+      "y": 5,
+      "w": 1,
+      "h": 5
+    },
+    {
+      "t": "spike",
+      "x": 127.004,
+      "y": 1
+    },
+    {
+      "t": "block",
+      "x": 129.315,
+      "y": 9,
+      "w": 1,
+      "h": 1
+    },
+    {
+      "t": "block",
+      "x": 131.626,
+      "y": 0,
+      "w": 1,
+      "h": 3
+    },
+    {
+      "t": "block",
+      "x": 131.626,
+      "y": 7,
+      "w": 1,
+      "h": 3
+    },
+    {
+      "t": "spike",
+      "x": 131.626,
+      "y": 3
+    },
+    {
+      "t": "spike",
+      "x": 131.626,
+      "y": 6,
+      "r": 2
+    },
+    {
+      "t": "block",
+      "x": 133.937,
+      "y": 7,
+      "w": 1,
+      "h": 2
+    },
+    {
+      "t": "block",
+      "x": 136.248,
+      "y": 0,
+      "w": 1,
+      "h": 3
+    },
+    {
+      "t": "block",
+      "x": 136.248,
+      "y": 7,
+      "w": 1,
+      "h": 3
+    },
+    {
+      "t": "block",
+      "x": 138.56,
+      "y": 0,
+      "w": 1,
+      "h": 1
+    },
+    {
+      "t": "block",
+      "x": 140.871,
+      "y": 0,
+      "w": 1,
+      "h": 1
+    },
+    {
+      "t": "block",
+      "x": 140.871,
+      "y": 5,
+      "w": 1,
+      "h": 5
+    },
+    {
+      "t": "spike",
+      "x": 140.871,
+      "y": 1
+    },
+    {
+      "t": "spike",
+      "x": 143.182,
+      "y": 9,
+      "r": 2
+    },
+    {
+      "t": "block",
+      "x": 145.493,
+      "y": 0,
+      "w": 1,
+      "h": 4
+    },
+    {
+      "t": "block",
+      "x": 145.493,
+      "y": 8,
+      "w": 1,
+      "h": 2
+    },
+    {
+      "t": "spike",
+      "x": 147.804,
+      "y": 9,
+      "r": 2
+    },
+    {
+      "t": "block",
+      "x": 150.115,
+      "y": 0,
+      "w": 1,
+      "h": 3
+    },
+    {
+      "t": "block",
+      "x": 150.115,
+      "y": 7,
+      "w": 1,
+      "h": 3
+    },
+    {
+      "t": "spike",
+      "x": 150.115,
+      "y": 3
+    },
+    {
+      "t": "spike",
+      "x": 150.115,
+      "y": 6,
+      "r": 2
+    },
+    {
+      "t": "spike",
+      "x": 152.426,
+      "y": 0
+    },
+    {
+      "t": "block",
+      "x": 154.737,
+      "y": 0,
+      "w": 1,
+      "h": 2
+    },
+    {
+      "t": "block",
+      "x": 154.737,
+      "y": 6,
+      "w": 1,
+      "h": 4
+    },
+    {
+      "t": "block",
+      "x": 159.36,
+      "y": 0,
+      "w": 1,
+      "h": 3
+    },
+    {
+      "t": "block",
+      "x": 159.36,
+      "y": 7,
+      "w": 1,
+      "h": 3
+    },
+    {
+      "t": "spike",
+      "x": 159.36,
+      "y": 6,
+      "r": 2
+    },
+    {
+      "t": "spike",
+      "x": 161.671,
+      "y": 9,
+      "r": 2
+    },
+    {
+      "t": "block",
+      "x": 163.982,
+      "y": 0,
+      "w": 1,
+      "h": 4
+    },
+    {
+      "t": "block",
+      "x": 163.982,
+      "y": 8,
+      "w": 1,
+      "h": 2
+    },
+    {
+      "t": "block",
+      "x": 166.293,
+      "y": 0,
+      "w": 1,
+      "h": 2
+    },
+    {
+      "t": "block",
+      "x": 168.604,
+      "y": 0,
+      "w": 1,
+      "h": 5
+    },
+    {
+      "t": "block",
+      "x": 168.604,
+      "y": 9,
+      "w": 1,
+      "h": 1
+    },
+    {
+      "t": "spike",
+      "x": 168.604,
+      "y": 5
+    },
+    {
+      "t": "spike",
+      "x": 168.604,
+      "y": 8,
+      "r": 2
+    },
+    {
+      "t": "block",
+      "x": 173.226,
+      "y": 0,
+      "w": 1,
+      "h": 2
+    },
+    {
+      "t": "block",
+      "x": 173.226,
+      "y": 6,
+      "w": 1,
+      "h": 4
+    },
+    {
+      "t": "spike",
+      "x": 173.226,
+      "y": 2
+    },
+    {
+      "t": "spike",
+      "x": 175.537,
+      "y": 0
+    },
+    {
+      "t": "block",
+      "x": 177.848,
+      "y": 0,
+      "w": 1,
+      "h": 4
+    },
+    {
+      "t": "block",
+      "x": 177.848,
+      "y": 8,
+      "w": 1,
+      "h": 2
+    },
+    {
+      "t": "spike",
+      "x": 177.848,
+      "y": 7,
+      "r": 2
+    },
+    {
+      "t": "block",
+      "x": 182.471,
+      "y": 0,
+      "w": 1,
+      "h": 1
+    },
+    {
+      "t": "block",
+      "x": 182.471,
+      "y": 5,
+      "w": 1,
+      "h": 5
+    },
+    {
+      "t": "spike",
+      "x": 182.471,
+      "y": 1
+    },
+    {
+      "t": "spike",
+      "x": 182.471,
+      "y": 4,
+      "r": 2
+    },
+    {
+      "t": "block",
+      "x": 186.593,
+      "y": 0,
+      "w": 2,
+      "h": 4
+    },
+    {
+      "t": "block",
+      "x": 186.593,
+      "y": 7,
+      "w": 2,
+      "h": 3
+    },
+    {
+      "t": "block",
+      "x": 191.215,
+      "y": 0,
+      "w": 2,
+      "h": 4
+    },
+    {
+      "t": "block",
+      "x": 191.215,
+      "y": 7,
+      "w": 2,
+      "h": 3
+    },
+    {
+      "t": "block",
+      "x": 195.837,
+      "y": 0,
+      "w": 2,
+      "h": 2
+    },
+    {
+      "t": "block",
+      "x": 195.837,
+      "y": 5,
+      "w": 2,
+      "h": 5
+    },
+    {
+      "t": "spike",
+      "x": 195.837,
+      "y": 2
+    },
+    {
+      "t": "spike",
+      "x": 195.837,
+      "y": 4,
+      "r": 2
+    },
+    {
+      "t": "spike",
+      "x": 196.837,
+      "y": 2
+    },
+    {
+      "t": "spike",
+      "x": 196.837,
+      "y": 4,
+      "r": 2
+    },
+    {
+      "t": "block",
+      "x": 200.46,
+      "y": 0,
+      "w": 2,
+      "h": 3
+    },
+    {
+      "t": "block",
+      "x": 200.46,
+      "y": 6,
+      "w": 2,
+      "h": 4
+    },
+    {
+      "t": "spike",
+      "x": 200.46,
+      "y": 5,
+      "r": 2
+    },
+    {
+      "t": "spike",
+      "x": 201.46,
+      "y": 5,
+      "r": 2
+    },
+    {
+      "t": "block",
+      "x": 205.082,
+      "y": 0,
+      "w": 2,
+      "h": 2
+    },
+    {
+      "t": "block",
+      "x": 205.082,
+      "y": 5,
+      "w": 2,
+      "h": 5
+    },
+    {
+      "t": "spike",
+      "x": 205.082,
+      "y": 2
+    },
+    {
+      "t": "spike",
+      "x": 205.082,
+      "y": 4,
+      "r": 2
+    },
+    {
+      "t": "spike",
+      "x": 206.082,
+      "y": 2
+    },
+    {
+      "t": "spike",
+      "x": 206.082,
+      "y": 4,
+      "r": 2
+    },
+    {
+      "t": "spike",
+      "x": 210.204,
+      "y": 9,
+      "r": 2
+    },
+    {
+      "t": "block",
+      "x": 212.515,
+      "y": 0,
+      "w": 1,
+      "h": 1
+    },
+    {
+      "t": "spike",
+      "x": 214.826,
+      "y": 0
+    },
+    {
+      "t": "spike",
+      "x": 215.826,
+      "y": 0
+    },
+    {
+      "t": "block",
+      "x": 217.137,
+      "y": 8,
+      "w": 1,
+      "h": 2
+    },
+    {
+      "t": "block",
+      "x": 219.448,
+      "y": 8,
+      "w": 1,
+      "h": 2
+    },
+    {
+      "t": "block",
+      "x": 223.921,
+      "y": 3,
+      "w": 3,
+      "h": 7
+    },
+    {
+      "t": "pGravDown",
+      "x": 223.921,
+      "y": 1
+    },
+    {
+      "t": "tBg15",
+      "x": 224.571,
+      "y": 0
+    },
+    {
+      "t": "pShip",
+      "x": 224.921,
+      "y": 1
+    },
+    {
+      "t": "block",
+      "x": 228.693,
+      "y": 8,
+      "w": 1,
+      "h": 1
+    },
+    {
+      "t": "block",
+      "x": 231.004,
+      "y": 0,
+      "w": 1,
+      "h": 1
+    },
+    {
+      "t": "block",
+      "x": 233.315,
+      "y": 0,
+      "w": 1,
+      "h": 2
+    },
+    {
+      "t": "block",
+      "x": 237.937,
+      "y": 0,
+      "w": 1,
+      "h": 1
+    },
+    {
+      "t": "block",
+      "x": 237.937,
+      "y": 7,
+      "w": 1,
+      "h": 3
+    },
+    {
+      "t": "spike",
+      "x": 240.248,
+      "y": 0
+    },
+    {
+      "t": "block",
+      "x": 242.56,
+      "y": 0,
+      "w": 1,
+      "h": 1
+    },
+    {
+      "t": "block",
+      "x": 242.56,
+      "y": 7,
+      "w": 1,
+      "h": 3
+    },
+    {
+      "t": "spike",
+      "x": 249.493,
+      "y": 0
+    },
+    {
+      "t": "block",
+      "x": 251.804,
+      "y": 0,
+      "w": 1,
+      "h": 2
+    },
+    {
+      "t": "block",
+      "x": 251.804,
+      "y": 8,
+      "w": 1,
+      "h": 2
+    },
+    {
+      "t": "block",
+      "x": 254.115,
+      "y": 8,
+      "w": 1,
+      "h": 1
+    },
+    {
+      "t": "block",
+      "x": 256.426,
+      "y": 0,
+      "w": 1,
+      "h": 2
+    },
+    {
+      "t": "block",
+      "x": 256.426,
+      "y": 8,
+      "w": 1,
+      "h": 2
+    },
+    {
+      "t": "block",
+      "x": 261.049,
+      "y": 7,
+      "w": 1,
+      "h": 2
+    },
+    {
+      "t": "block",
+      "x": 263.359,
+      "y": 8,
+      "w": 1,
+      "h": 1
+    },
+    {
+      "t": "block",
+      "x": 265.671,
+      "y": 0,
+      "w": 1,
+      "h": 2
+    },
+    {
+      "t": "block",
+      "x": 265.671,
+      "y": 8,
+      "w": 1,
+      "h": 2
+    },
+    {
+      "t": "block",
+      "x": 270.293,
+      "y": 0,
+      "w": 1,
+      "h": 2
+    },
+    {
+      "t": "block",
+      "x": 270.293,
+      "y": 8,
+      "w": 1,
+      "h": 2
+    },
+    {
+      "t": "block",
+      "x": 279.537,
+      "y": 0,
+      "w": 1,
+      "h": 4
+    },
+    {
+      "t": "block",
+      "x": 284.16,
+      "y": 0,
+      "w": 1,
+      "h": 4
+    },
+    {
+      "t": "spike",
+      "x": 284.16,
+      "y": 9,
+      "r": 2
+    },
+    {
+      "t": "spike",
+      "x": 285.16,
+      "y": 9,
+      "r": 2
+    },
+    {
+      "t": "spike",
+      "x": 288.782,
+      "y": 0
+    },
+    {
+      "t": "block",
+      "x": 293.404,
+      "y": 0,
+      "w": 1,
+      "h": 4
+    },
+    {
+      "t": "block",
+      "x": 295.715,
+      "y": 8,
+      "w": 1,
+      "h": 1
+    },
+    {
+      "t": "block",
+      "x": 298.026,
+      "y": 0,
+      "w": 1,
+      "h": 1
+    },
+    {
+      "t": "block",
+      "x": 298.026,
+      "y": 5,
+      "w": 1,
+      "h": 5
+    },
+    {
+      "t": "spike",
+      "x": 298.026,
+      "y": 1
+    },
+    {
+      "t": "spike",
+      "x": 298.026,
+      "y": 4,
+      "r": 2
+    },
+    {
+      "t": "block",
+      "x": 302.648,
+      "y": 0,
+      "w": 1,
+      "h": 3
+    },
+    {
+      "t": "block",
+      "x": 302.648,
+      "y": 7,
+      "w": 1,
+      "h": 3
+    },
+    {
+      "t": "block",
+      "x": 307.271,
+      "y": 0,
+      "w": 1,
+      "h": 5
+    },
+    {
+      "t": "block",
+      "x": 307.271,
+      "y": 9,
+      "w": 1,
+      "h": 1
+    },
+    {
+      "t": "block",
+      "x": 311.893,
+      "y": 0,
+      "w": 1,
+      "h": 5
+    },
+    {
+      "t": "block",
+      "x": 311.893,
+      "y": 9,
+      "w": 1,
+      "h": 1
+    },
+    {
+      "t": "block",
+      "x": 314.204,
+      "y": 0,
+      "w": 1,
+      "h": 2
+    },
+    {
+      "t": "block",
+      "x": 316.515,
+      "y": 0,
+      "w": 1,
+      "h": 6
+    },
+    {
+      "t": "spike",
+      "x": 316.515,
+      "y": 6
+    },
+    {
+      "t": "spike",
+      "x": 316.515,
+      "y": 9,
+      "r": 2
+    },
+    {
+      "t": "spike",
+      "x": 317.515,
+      "y": 9,
+      "r": 2
+    },
+    {
+      "t": "block",
+      "x": 321.137,
+      "y": 0,
+      "w": 1,
+      "h": 6
+    },
+    {
+      "t": "spike",
+      "x": 321.137,
+      "y": 6
+    },
+    {
+      "t": "block",
+      "x": 323.448,
+      "y": 0,
+      "w": 1,
+      "h": 2
+    },
+    {
+      "t": "spike",
+      "x": 323.449,
+      "y": 9,
+      "r": 2
+    },
+    {
+      "t": "block",
+      "x": 325.76,
+      "y": 0,
+      "w": 1,
+      "h": 6
+    },
+    {
+      "t": "block",
+      "x": 325.76,
+      "y": 8,
+      "w": 1,
+      "h": 1
+    },
+    {
+      "t": "block",
+      "x": 328.071,
+      "y": 0,
+      "w": 1,
+      "h": 2
+    },
+    {
+      "t": "block",
+      "x": 330.382,
+      "y": 0,
+      "w": 1,
+      "h": 4
+    },
+    {
+      "t": "block",
+      "x": 330.382,
+      "y": 8,
+      "w": 1,
+      "h": 2
+    },
+    {
+      "t": "spike",
+      "x": 330.382,
+      "y": 7,
+      "r": 2
+    },
+    {
+      "t": "spike",
+      "x": 332.693,
+      "y": 0
+    },
+    {
+      "t": "block",
+      "x": 335.004,
+      "y": 0,
+      "w": 1,
+      "h": 4
+    },
+    {
+      "t": "block",
+      "x": 335.004,
+      "y": 8,
+      "w": 1,
+      "h": 2
+    },
+    {
+      "t": "spike",
+      "x": 335.004,
+      "y": 7,
+      "r": 2
+    },
+    {
+      "t": "block",
+      "x": 339.626,
+      "y": 0,
+      "w": 1,
+      "h": 5
+    },
+    {
+      "t": "block",
+      "x": 339.626,
+      "y": 9,
+      "w": 1,
+      "h": 1
+    },
+    {
+      "t": "spike",
+      "x": 341.937,
+      "y": 0
+    },
+    {
+      "t": "block",
+      "x": 344.248,
+      "y": 0,
+      "w": 1,
+      "h": 6
+    },
+    {
+      "t": "spike",
+      "x": 346.56,
+      "y": 0
+    },
+    {
+      "t": "block",
+      "x": 348.871,
+      "y": 0,
+      "w": 1,
+      "h": 4
+    },
+    {
+      "t": "block",
+      "x": 348.871,
+      "y": 8,
+      "w": 1,
+      "h": 2
+    },
+    {
+      "t": "spike",
+      "x": 348.871,
+      "y": 4
+    },
+    {
+      "t": "spike",
+      "x": 348.871,
+      "y": 7,
+      "r": 2
+    },
+    {
+      "t": "spike",
+      "x": 351.181,
+      "y": 0
+    },
+    {
+      "t": "spike",
+      "x": 352.181,
+      "y": 0
+    },
+    {
+      "t": "block",
+      "x": 358.115,
+      "y": 8,
+      "w": 1,
+      "h": 2
+    },
+    {
+      "t": "block",
+      "x": 362.737,
+      "y": 0,
+      "w": 1,
+      "h": 1
+    },
+    {
+      "t": "block",
+      "x": 367.21,
+      "y": 3,
+      "w": 3,
+      "h": 7
+    },
+    {
+      "t": "pGravDown",
+      "x": 367.21,
+      "y": 1
+    },
+    {
+      "t": "pCube",
+      "x": 368.21,
+      "y": 1
+    },
+    {
+      "t": "spike",
+      "x": 371.482,
+      "y": 0
+    },
+    {
+      "t": "tBg16",
+      "x": 372.482,
+      "y": 0
+    },
+    {
+      "t": "spike",
+      "x": 376.104,
+      "y": 0
+    },
+    {
+      "t": "spike",
+      "x": 380.726,
+      "y": 0
+    },
+    {
+      "t": "spike",
+      "x": 381.726,
+      "y": 0
+    },
+    {
+      "t": "text",
+      "x": 381.726,
+      "y": 6,
+      "s": "TETO TIME",
+      "z": 2.2,
+      "c": "#ffffff"
+    },
+    {
+      "t": "spike",
+      "x": 385.848,
+      "y": 0
+    },
+    {
+      "t": "spikeS",
+      "x": 390.471,
+      "y": 0
+    },
+    {
+      "t": "spikeS",
+      "x": 395.093,
+      "y": 0
+    },
+    {
+      "t": "block",
+      "x": 398.715,
+      "y": 0
+    },
+    {
+      "t": "block",
+      "x": 399.715,
+      "y": 0,
+      "w": 1,
+      "h": 2
+    },
+    {
+      "t": "spike",
+      "x": 401.715,
+      "y": 0
+    },
+    {
+      "t": "block",
+      "x": 407.96,
+      "y": 0
+    },
+    {
+      "t": "block",
+      "x": 408.96,
+      "y": 0,
+      "w": 1,
+      "h": 2
+    },
+    {
+      "t": "spike",
+      "x": 410.96,
+      "y": 0
+    },
+    {
+      "t": "block",
+      "x": 417.204,
+      "y": 0
+    },
+    {
+      "t": "block",
+      "x": 418.204,
+      "y": 0,
+      "w": 1,
+      "h": 2
+    },
+    {
+      "t": "spike",
+      "x": 420.204,
+      "y": 0
+    },
+    {
+      "t": "spike",
+      "x": 424.637,
+      "y": 0
+    },
+    {
+      "t": "spikeS",
+      "x": 427.448,
+      "y": 0
+    },
+    {
+      "t": "block",
+      "x": 431.071,
+      "y": 0,
+      "w": 3,
+      "h": 1
+    },
+    {
+      "t": "spike",
+      "x": 432.071,
+      "y": 1
+    },
+    {
+      "t": "spike",
+      "x": 434.382,
+      "y": 0
+    },
+    {
+      "t": "spike",
+      "x": 438.504,
+      "y": 0
+    },
+    {
+      "t": "spike",
+      "x": 439.504,
+      "y": 0
+    },
+    {
+      "t": "block",
+      "x": 442.626,
+      "y": 0,
+      "w": 3,
+      "h": 1
+    },
+    {
+      "t": "spike",
+      "x": 443.626,
+      "y": 1
+    },
+    {
+      "t": "block",
+      "x": 443.937,
+      "y": 0
+    },
+    {
+      "t": "spike",
+      "x": 445.937,
+      "y": 0
+    },
+    {
+      "t": "spike",
+      "x": 447.748,
+      "y": 0
+    },
+    {
+      "t": "spike",
+      "x": 448.748,
+      "y": 0
+    },
+    {
+      "t": "spike",
+      "x": 451.871,
+      "y": 0
+    },
+    {
+      "t": "orbY",
+      "x": 452.371,
+      "y": 2
+    },
+    {
+      "t": "spike",
+      "x": 452.871,
+      "y": 0
+    },
+    {
+      "t": "spike",
+      "x": 453.871,
+      "y": 0
+    },
+    {
+      "t": "spike",
+      "x": 459.304,
+      "y": 0
+    },
+    {
+      "t": "spike",
+      "x": 460.304,
+      "y": 0
+    },
+    {
+      "t": "spike",
+      "x": 463.426,
+      "y": 0
+    },
+    {
+      "t": "orbY",
+      "x": 463.926,
+      "y": 2
+    },
+    {
+      "t": "spike",
+      "x": 464.426,
+      "y": 0
+    },
+    {
+      "t": "spike",
+      "x": 465.426,
+      "y": 0
+    },
+    {
+      "t": "spike",
+      "x": 468.548,
+      "y": 0
+    },
+    {
+      "t": "spikeS",
+      "x": 471.36,
+      "y": 0
+    },
+    {
+      "t": "spikeS",
+      "x": 473.671,
+      "y": 0
+    },
+    {
+      "t": "spike",
+      "x": 478.293,
+      "y": 0
+    },
+    {
+      "t": "spike",
+      "x": 481.915,
+      "y": 0
+    },
+    {
+      "t": "orbY",
+      "x": 482.415,
+      "y": 2
+    },
+    {
+      "t": "spike",
+      "x": 482.915,
+      "y": 0
+    },
+    {
+      "t": "spike",
+      "x": 483.915,
+      "y": 0
+    },
+    {
+      "t": "block",
+      "x": 488.848,
+      "y": 0,
+      "w": 3,
+      "h": 1
+    },
+    {
+      "t": "spike",
+      "x": 489.848,
+      "y": 1
+    },
+    {
+      "t": "spikeS",
+      "x": 494.471,
+      "y": 0
+    },
+    {
+      "t": "spike",
+      "x": 500.904,
+      "y": 0
+    },
+    {
+      "t": "spike",
+      "x": 501.904,
+      "y": 0
+    },
+    {
+      "t": "spike",
+      "x": 507.837,
+      "y": 0
+    },
+    {
+      "t": "spike",
+      "x": 512.459,
+      "y": 0
+    },
+    {
+      "t": "spike",
+      "x": 517.082,
+      "y": 0
+    },
+    {
+      "t": "pGravDown",
+      "x": 519.743,
+      "y": 1
+    },
+    {
+      "t": "tBg17",
+      "x": 520.393,
+      "y": 0
+    },
+    {
+      "t": "pBall",
+      "x": 520.743,
+      "y": 1
+    },
+    {
+      "t": "spike",
+      "x": 526.827,
+      "y": 9,
+      "r": 2
+    },
+    {
+      "t": "spike",
+      "x": 529.138,
+      "y": 0
+    },
+    {
+      "t": "spike",
+      "x": 533.76,
+      "y": 0
+    },
+    {
+      "t": "spike",
+      "x": 536.071,
+      "y": 0
+    },
+    {
+      "t": "spike",
+      "x": 538.382,
+      "y": 0
+    },
+    {
+      "t": "block",
+      "x": 542.004,
+      "y": 4,
+      "w": 3,
+      "h": 1
+    },
+    {
+      "t": "spike",
+      "x": 543.004,
+      "y": 9,
+      "r": 2
+    },
+    {
+      "t": "spike",
+      "x": 547.626,
+      "y": 0
+    },
+    {
+      "t": "spike",
+      "x": 551.748,
+      "y": 0
+    },
+    {
+      "t": "spike",
+      "x": 552.748,
+      "y": 0
+    },
+    {
+      "t": "spike",
+      "x": 556.871,
+      "y": 9,
+      "r": 2
+    },
+    {
+      "t": "spike",
+      "x": 561.493,
+      "y": 9,
+      "r": 2
+    },
+    {
+      "t": "spike",
+      "x": 561.493,
+      "y": 0
+    },
+    {
+      "t": "spike",
+      "x": 562.493,
+      "y": 0
+    },
+    {
+      "t": "block",
+      "x": 574.36,
+      "y": 6,
+      "w": 3,
+      "h": 1
+    },
+    {
+      "t": "spike",
+      "x": 579.982,
+      "y": 0
+    },
+    {
+      "t": "spike",
+      "x": 582.293,
+      "y": 9,
+      "r": 2
+    },
+    {
+      "t": "block",
+      "x": 583.604,
+      "y": 5,
+      "w": 3,
+      "h": 1
+    },
+    {
+      "t": "spike",
+      "x": 586.916,
+      "y": 0
+    },
+    {
+      "t": "spike",
+      "x": 588.726,
+      "y": 9,
+      "r": 2
+    },
+    {
+      "t": "spike",
+      "x": 589.227,
+      "y": 0
+    },
+    {
+      "t": "spike",
+      "x": 589.726,
+      "y": 9,
+      "r": 2
+    },
+    {
+      "t": "spike",
+      "x": 593.849,
+      "y": 0
+    },
+    {
+      "t": "spike",
+      "x": 597.971,
+      "y": 9,
+      "r": 2
+    },
+    {
+      "t": "spike",
+      "x": 598.971,
+      "y": 9,
+      "r": 2
+    },
+    {
+      "t": "spike",
+      "x": 602.593,
+      "y": 9,
+      "r": 2
+    },
+    {
+      "t": "spike",
+      "x": 603.593,
+      "y": 9,
+      "r": 2
+    },
+    {
+      "t": "block",
+      "x": 610.027,
+      "y": 0,
+      "w": 1,
+      "h": 2
+    },
+    {
+      "t": "spike",
+      "x": 612.337,
+      "y": 9,
+      "r": 2
+    },
+    {
+      "t": "spike",
+      "x": 614.649,
+      "y": 9,
+      "r": 2
+    },
+    {
+      "t": "spike",
+      "x": 621.582,
+      "y": 0
+    },
+    {
+      "t": "spike",
+      "x": 623.893,
+      "y": 9,
+      "r": 2
+    },
+    {
+      "t": "block",
+      "x": 625.204,
+      "y": 3,
+      "w": 3,
+      "h": 1
+    },
+    {
+      "t": "spike",
+      "x": 626.204,
+      "y": 9,
+      "r": 2
+    },
+    {
+      "t": "spike",
+      "x": 630.826,
+      "y": 0
+    },
+    {
+      "t": "spike",
+      "x": 635.448,
+      "y": 0
+    },
+    {
+      "t": "spike",
+      "x": 639.571,
+      "y": 0
+    },
+    {
+      "t": "spike",
+      "x": 640.571,
+      "y": 0
+    },
+    {
+      "t": "spike",
+      "x": 644.693,
+      "y": 9,
+      "r": 2
+    },
+    {
+      "t": "spike",
+      "x": 649.316,
+      "y": 9,
+      "r": 2
+    },
+    {
+      "t": "spike",
+      "x": 650.316,
+      "y": 9,
+      "r": 2
+    },
+    {
+      "t": "spike",
+      "x": 658.56,
+      "y": 9,
+      "r": 2
+    },
+    {
+      "t": "spike",
+      "x": 658.56,
+      "y": 0
+    },
+    {
+      "t": "block",
+      "x": 667.654,
+      "y": 3,
+      "w": 3,
+      "h": 7
+    },
+    {
+      "t": "pGravDown",
+      "x": 667.654,
+      "y": 1
+    },
+    {
+      "t": "pUfo",
+      "x": 668.654,
+      "y": 1
+    },
+    {
+      "t": "spike",
+      "x": 672.427,
+      "y": 9,
+      "r": 2
+    },
+    {
+      "t": "spike",
+      "x": 674.738,
+      "y": 0
+    },
+    {
+      "t": "spike",
+      "x": 677.049,
+      "y": 9,
+      "r": 2
+    },
+    {
+      "t": "block",
+      "x": 679.36,
+      "y": 8,
+      "w": 1,
+      "h": 2
+    },
+    {
+      "t": "spike",
+      "x": 679.36,
+      "y": 0
+    },
+    {
+      "t": "block",
+      "x": 681.671,
+      "y": 0,
+      "w": 1,
+      "h": 1
+    },
+    {
+      "t": "block",
+      "x": 681.671,
+      "y": 5,
+      "w": 1,
+      "h": 5
+    },
+    {
+      "t": "spike",
+      "x": 681.671,
+      "y": 1
+    },
+    {
+      "t": "block",
+      "x": 683.982,
+      "y": 0,
+      "w": 1,
+      "h": 2
+    },
+    {
+      "t": "block",
+      "x": 686.293,
+      "y": 0,
+      "w": 1,
+      "h": 2
+    },
+    {
+      "t": "block",
+      "x": 686.293,
+      "y": 6,
+      "w": 1,
+      "h": 4
+    },
+    {
+      "t": "spike",
+      "x": 688.604,
+      "y": 0
+    },
+    {
+      "t": "block",
+      "x": 688.605,
+      "y": 9,
+      "w": 1,
+      "h": 1
+    },
+    {
+      "t": "block",
+      "x": 690.915,
+      "y": 0,
+      "w": 1,
+      "h": 5
+    },
+    {
+      "t": "block",
+      "x": 690.915,
+      "y": 9,
+      "w": 1,
+      "h": 1
+    },
+    {
+      "t": "spike",
+      "x": 693.227,
+      "y": 0
+    },
+    {
+      "t": "block",
+      "x": 695.537,
+      "y": 0,
+      "w": 1,
+      "h": 3
+    },
+    {
+      "t": "block",
+      "x": 695.537,
+      "y": 7,
+      "w": 1,
+      "h": 3
+    },
+    {
+      "t": "spike",
+      "x": 695.537,
+      "y": 6,
+      "r": 2
+    },
+    {
+      "t": "block",
+      "x": 697.849,
+      "y": 9,
+      "w": 1,
+      "h": 1
+    },
+    {
+      "t": "block",
+      "x": 700.16,
+      "y": 0,
+      "w": 1,
+      "h": 3
+    },
+    {
+      "t": "block",
+      "x": 700.16,
+      "y": 7,
+      "w": 1,
+      "h": 3
+    },
+    {
+      "t": "spike",
+      "x": 700.16,
+      "y": 3
+    },
+    {
+      "t": "block",
+      "x": 702.471,
+      "y": 0,
+      "w": 1,
+      "h": 1
+    },
+    {
+      "t": "block",
+      "x": 704.782,
+      "y": 0,
+      "w": 1,
+      "h": 3
+    },
+    {
+      "t": "block",
+      "x": 704.782,
+      "y": 7,
+      "w": 1,
+      "h": 3
+    },
+    {
+      "t": "block",
+      "x": 707.094,
+      "y": 8,
+      "w": 1,
+      "h": 1
+    },
+    {
+      "t": "block",
+      "x": 709.404,
+      "y": 0,
+      "w": 1,
+      "h": 5
+    },
+    {
+      "t": "block",
+      "x": 709.404,
+      "y": 9,
+      "w": 1,
+      "h": 1
+    },
+    {
+      "t": "spike",
+      "x": 711.716,
+      "y": 9,
+      "r": 2
+    },
+    {
+      "t": "block",
+      "x": 714.026,
+      "y": 0,
+      "w": 1,
+      "h": 6
+    },
+    {
+      "t": "block",
+      "x": 714.027,
+      "y": 8,
+      "w": 1,
+      "h": 2
+    },
+    {
+      "t": "block",
+      "x": 716.338,
+      "y": 8,
+      "w": 1,
+      "h": 1
+    },
+    {
+      "t": "spike",
+      "x": 716.338,
+      "y": 0
+    },
+    {
+      "t": "block",
+      "x": 718.648,
+      "y": 0,
+      "w": 1,
+      "h": 4
+    },
+    {
+      "t": "block",
+      "x": 718.648,
+      "y": 8,
+      "w": 1,
+      "h": 2
+    },
+    {
+      "t": "spike",
+      "x": 720.96,
+      "y": 0
+    },
+    {
+      "t": "spike",
+      "x": 720.96,
+      "y": 9,
+      "r": 2
+    },
+    {
+      "t": "block",
+      "x": 720.96,
+      "y": 7,
+      "w": 1,
+      "h": 2
+    },
+    {
+      "t": "block",
+      "x": 723.271,
+      "y": 0,
+      "w": 1,
+      "h": 3
+    },
+    {
+      "t": "block",
+      "x": 723.271,
+      "y": 7,
+      "w": 1,
+      "h": 3
+    },
+    {
+      "t": "spike",
+      "x": 723.271,
+      "y": 3
+    },
+    {
+      "t": "spike",
+      "x": 723.271,
+      "y": 6,
+      "r": 2
+    },
+    {
+      "t": "spike",
+      "x": 725.582,
+      "y": 0
+    },
+    {
+      "t": "block",
+      "x": 725.583,
+      "y": 7,
+      "w": 1,
+      "h": 2
+    },
+    {
+      "t": "spike",
+      "x": 727.893,
+      "y": 0
+    },
+    {
+      "t": "block",
+      "x": 727.894,
+      "y": 9,
+      "w": 1,
+      "h": 1
+    },
+    {
+      "t": "spike",
+      "x": 728.893,
+      "y": 0
+    },
+    {
+      "t": "block",
+      "x": 730.204,
+      "y": 7,
+      "w": 1,
+      "h": 2
+    },
+    {
+      "t": "block",
+      "x": 732.515,
+      "y": 0,
+      "w": 1,
+      "h": 2
+    },
+    {
+      "t": "block",
+      "x": 732.516,
+      "y": 8,
+      "w": 1,
+      "h": 2
+    },
+    {
+      "t": "block",
+      "x": 734.827,
+      "y": 7,
+      "w": 1,
+      "h": 2
+    },
+    {
+      "t": "spike",
+      "x": 737.138,
+      "y": 9,
+      "r": 2
+    },
+    {
+      "t": "spike",
+      "x": 737.138,
+      "y": 0
+    },
+    {
+      "t": "spike",
+      "x": 738.138,
+      "y": 9,
+      "r": 2
+    },
+    {
+      "t": "block",
+      "x": 741.61,
+      "y": 3,
+      "w": 3,
+      "h": 7
+    },
+    {
+      "t": "pGravDown",
+      "x": 741.61,
+      "y": 1
+    },
+    {
+      "t": "pWave",
+      "x": 742.61,
+      "y": 1
+    },
+    {
+      "t": "spike",
+      "x": 746.382,
+      "y": 0
+    },
+    {
+      "t": "spike",
+      "x": 748.693,
+      "y": 0
+    },
+    {
+      "t": "block",
+      "x": 751.004,
+      "y": 8,
+      "w": 1,
+      "h": 1
+    },
+    {
+      "t": "block",
+      "x": 753.315,
+      "y": 0,
+      "w": 1,
+      "h": 1
+    },
+    {
+      "t": "block",
+      "x": 755.626,
+      "y": 0,
+      "w": 1,
+      "h": 2
+    },
+    {
+      "t": "block",
+      "x": 755.626,
+      "y": 5,
+      "w": 1,
+      "h": 5
+    },
+    {
+      "t": "spike",
+      "x": 757.937,
+      "y": 0
+    },
+    {
+      "t": "block",
+      "x": 760.248,
+      "y": 0,
+      "w": 1,
+      "h": 4
+    },
+    {
+      "t": "block",
+      "x": 760.248,
+      "y": 7,
+      "w": 1,
+      "h": 3
+    },
+    {
+      "t": "coin",
+      "x": 762,
+      "y": 6
+    },
+    {
+      "t": "block",
+      "x": 762.56,
+      "y": 9,
+      "w": 1,
+      "h": 1
+    },
+    {
+      "t": "block",
+      "x": 764.871,
+      "y": 0,
+      "w": 1,
+      "h": 5
+    },
+    {
+      "t": "block",
+      "x": 764.871,
+      "y": 8,
+      "w": 1,
+      "h": 2
+    },
+    {
+      "t": "block",
+      "x": 767.182,
+      "y": 0,
+      "w": 1,
+      "h": 2
+    },
+    {
+      "t": "block",
+      "x": 769.493,
+      "y": 0,
+      "w": 1,
+      "h": 2
+    },
+    {
+      "t": "block",
+      "x": 769.493,
+      "y": 5,
+      "w": 1,
+      "h": 5
+    },
+    {
+      "t": "block",
+      "x": 771.804,
+      "y": 8,
+      "w": 1,
+      "h": 1
+    },
+    {
+      "t": "block",
+      "x": 774.115,
+      "y": 0,
+      "w": 1,
+      "h": 1
+    },
+    {
+      "t": "block",
+      "x": 774.115,
+      "y": 4,
+      "w": 1,
+      "h": 6
+    },
+    {
+      "t": "spike",
+      "x": 776.426,
+      "y": 0
+    },
+    {
+      "t": "block",
+      "x": 778.737,
+      "y": 0,
+      "w": 1,
+      "h": 1
+    },
+    {
+      "t": "block",
+      "x": 778.737,
+      "y": 4,
+      "w": 1,
+      "h": 6
+    },
+    {
+      "t": "block",
+      "x": 781.049,
+      "y": 7,
+      "w": 1,
+      "h": 2
+    },
+    {
+      "t": "block",
+      "x": 783.36,
+      "y": 0,
+      "w": 1,
+      "h": 4
+    },
+    {
+      "t": "block",
+      "x": 783.36,
+      "y": 7,
+      "w": 1,
+      "h": 3
+    },
+    {
+      "t": "spike",
+      "x": 785.671,
+      "y": 9,
+      "r": 2
+    },
+    {
+      "t": "block",
+      "x": 787.982,
+      "y": 0,
+      "w": 1,
+      "h": 2
+    },
+    {
+      "t": "block",
+      "x": 787.982,
+      "y": 5,
+      "w": 1,
+      "h": 5
+    },
+    {
+      "t": "spike",
+      "x": 790.293,
+      "y": 9,
+      "r": 2
+    },
+    {
+      "t": "block",
+      "x": 792.604,
+      "y": 0,
+      "w": 1,
+      "h": 1
+    },
+    {
+      "t": "block",
+      "x": 792.604,
+      "y": 4,
+      "w": 1,
+      "h": 6
+    },
+    {
+      "t": "block",
+      "x": 797.226,
+      "y": 0,
+      "w": 1,
+      "h": 1
+    },
+    {
+      "t": "block",
+      "x": 797.226,
+      "y": 4,
+      "w": 1,
+      "h": 6
+    },
+    {
+      "t": "spike",
+      "x": 799.538,
+      "y": 0
+    },
+    {
+      "t": "block",
+      "x": 801.849,
+      "y": 0,
+      "w": 1,
+      "h": 1
+    },
+    {
+      "t": "block",
+      "x": 804.16,
+      "y": 0,
+      "w": 1,
+      "h": 1
+    },
+    {
+      "t": "spike",
+      "x": 806.471,
+      "y": 0
+    },
+    {
+      "t": "block",
+      "x": 808.782,
+      "y": 8,
+      "w": 1,
+      "h": 1
+    },
+    {
+      "t": "block",
+      "x": 811.093,
+      "y": 0,
+      "w": 1,
+      "h": 2
+    },
+    {
+      "t": "block",
+      "x": 815.565,
+      "y": 3,
+      "w": 3,
+      "h": 7
+    },
+    {
+      "t": "pGravDown",
+      "x": 815.565,
+      "y": 1
+    },
+    {
+      "t": "tBg15",
+      "x": 816.215,
+      "y": 0
+    },
+    {
+      "t": "pSpider",
+      "x": 816.565,
+      "y": 1
+    },
+    {
+      "t": "spike",
+      "x": 824.96,
+      "y": 9,
+      "r": 2
+    },
+    {
+      "t": "spike",
+      "x": 825.96,
+      "y": 9,
+      "r": 2
+    },
+    {
+      "t": "spike",
+      "x": 829.582,
+      "y": 0
+    },
+    {
+      "t": "spike",
+      "x": 834.204,
+      "y": 0
+    },
+    {
+      "t": "block",
+      "x": 837.826,
+      "y": 6,
+      "w": 3,
+      "h": 1
+    },
+    {
+      "t": "block",
+      "x": 838.826,
+      "y": 0,
+      "w": 1,
+      "h": 1
+    },
+    {
+      "t": "spike",
+      "x": 841.138,
+      "y": 9,
+      "r": 2
+    },
+    {
+      "t": "block",
+      "x": 842.448,
+      "y": 4,
+      "w": 3,
+      "h": 1
+    },
+    {
+      "t": "spike",
+      "x": 847.571,
+      "y": 9,
+      "r": 2
+    },
+    {
+      "t": "spike",
+      "x": 848.571,
+      "y": 9,
+      "r": 2
+    },
+    {
+      "t": "spike",
+      "x": 852.693,
+      "y": 0
+    },
+    {
+      "t": "block",
+      "x": 856.315,
+      "y": 3,
+      "w": 3,
+      "h": 1
+    },
+    {
+      "t": "spike",
+      "x": 857.315,
+      "y": 9,
+      "r": 2
+    },
+    {
+      "t": "spike",
+      "x": 859.626,
+      "y": 9,
+      "r": 2
+    },
+    {
+      "t": "spike",
+      "x": 860.626,
+      "y": 9,
+      "r": 2
+    },
+    {
+      "t": "spike",
+      "x": 861.937,
+      "y": 0
+    },
+    {
+      "t": "spike",
+      "x": 866.06,
+      "y": 0
+    },
+    {
+      "t": "spike",
+      "x": 867.06,
+      "y": 0
+    },
+    {
+      "t": "block",
+      "x": 875.804,
+      "y": 8,
+      "w": 1,
+      "h": 2
+    },
+    {
+      "t": "block",
+      "x": 889.521,
+      "y": 3,
+      "w": 3,
+      "h": 7
+    },
+    {
+      "t": "pGravDown",
+      "x": 889.521,
+      "y": 1
+    },
+    {
+      "t": "pDrill",
+      "x": 890.521,
+      "y": 1
+    },
+    {
+      "t": "spike",
+      "x": 894.293,
+      "y": 9,
+      "r": 2
+    },
+    {
+      "t": "spike",
+      "x": 903.537,
+      "y": 0
+    },
+    {
+      "t": "spike",
+      "x": 905.848,
+      "y": 9,
+      "r": 2
+    },
+    {
+      "t": "spike",
+      "x": 908.16,
+      "y": 0
+    },
+    {
+      "t": "spike",
+      "x": 912.282,
+      "y": 0
+    },
+    {
+      "t": "spike",
+      "x": 913.282,
+      "y": 0
+    },
+    {
+      "t": "spike",
+      "x": 915.093,
+      "y": 9,
+      "r": 2
+    },
+    {
+      "t": "spike",
+      "x": 917.404,
+      "y": 9,
+      "r": 2
+    },
+    {
+      "t": "spike",
+      "x": 922.026,
+      "y": 0
+    },
+    {
+      "t": "spike",
+      "x": 926.648,
+      "y": 9,
+      "r": 2
+    },
+    {
+      "t": "spike",
+      "x": 931.271,
+      "y": 0
+    },
+    {
+      "t": "spike",
+      "x": 935.393,
+      "y": 9,
+      "r": 2
+    },
+    {
+      "t": "spike",
+      "x": 936.393,
+      "y": 9,
+      "r": 2
+    },
+    {
+      "t": "spike",
+      "x": 940.515,
+      "y": 0
+    },
+    {
+      "t": "block",
+      "x": 958.854,
+      "y": 3,
+      "w": 3,
+      "h": 7
+    },
+    {
+      "t": "pGravDown",
+      "x": 958.854,
+      "y": 1
+    },
+    {
+      "t": "pCube",
+      "x": 959.854,
+      "y": 1
+    },
+    {
+      "t": "pSpeed2",
+      "x": 960.854,
+      "y": 1
+    },
+    {
+      "t": "dSkull",
+      "x": 964.997,
+      "y": 7
+    },
+    {
+      "t": "tBg16",
+      "x": 964.997,
+      "y": 0
+    },
+    {
+      "t": "spike",
+      "x": 967.364,
+      "y": 0
+    },
+    {
+      "t": "spikeS",
+      "x": 975.964,
+      "y": 0
+    },
+    {
+      "t": "spike",
+      "x": 981.697,
+      "y": 0
+    },
+    {
+      "t": "spike",
+      "x": 986.93,
+      "y": 0
+    },
+    {
+      "t": "spike",
+      "x": 987.93,
+      "y": 0
+    },
+    {
+      "t": "block",
+      "x": 992.164,
+      "y": 0
+    },
+    {
+      "t": "block",
+      "x": 993.164,
+      "y": 0,
+      "w": 1,
+      "h": 2
+    },
+    {
+      "t": "spike",
+      "x": 995.164,
+      "y": 0
+    },
+    {
+      "t": "spike",
+      "x": 1004.13,
+      "y": 0
+    },
+    {
+      "t": "spike",
+      "x": 1005.13,
+      "y": 0
+    },
+    {
+      "t": "spike",
+      "x": 1010.364,
+      "y": 0
+    },
+    {
+      "t": "block",
+      "x": 1015.097,
+      "y": 0
+    },
+    {
+      "t": "block",
+      "x": 1016.097,
+      "y": 0,
+      "w": 1,
+      "h": 2
+    },
+    {
+      "t": "spike",
+      "x": 1018.097,
+      "y": 0
+    },
+    {
+      "t": "block",
+      "x": 1023.697,
+      "y": 0,
+      "w": 3,
+      "h": 1
+    },
+    {
+      "t": "spike",
+      "x": 1024.697,
+      "y": 1
+    },
+    {
+      "t": "block",
+      "x": 1025.564,
+      "y": 0
+    },
+    {
+      "t": "spike",
+      "x": 1027.564,
+      "y": 0
+    },
+    {
+      "t": "spike",
+      "x": 1039.031,
+      "y": 0
+    },
+    {
+      "t": "spike",
+      "x": 1041.897,
+      "y": 0
+    },
+    {
+      "t": "spike",
+      "x": 1047.631,
+      "y": 0
+    },
+    {
+      "t": "pGravDown",
+      "x": 1056.08,
+      "y": 1
+    },
+    {
+      "t": "pRobot",
+      "x": 1057.08,
+      "y": 1
+    },
+    {
+      "t": "spike",
+      "x": 1059.963,
+      "y": 0
+    },
+    {
+      "t": "spike",
+      "x": 1065.697,
+      "y": 0
+    },
+    {
+      "t": "spike",
+      "x": 1066.697,
+      "y": 0
+    },
+    {
+      "t": "block",
+      "x": 1071.43,
+      "y": 0
+    },
+    {
+      "t": "spike",
+      "x": 1073.43,
+      "y": 0
+    },
+    {
+      "t": "coin",
+      "x": 1077,
+      "y": 1
+    },
+    {
+      "t": "block",
+      "x": 1077.164,
+      "y": 0
+    },
+    {
+      "t": "spike",
+      "x": 1079.164,
+      "y": 0
+    },
+    {
+      "t": "spike",
+      "x": 1084.397,
+      "y": 0
+    },
+    {
+      "t": "spike",
+      "x": 1085.397,
+      "y": 0
+    },
+    {
+      "t": "spike",
+      "x": 1090.13,
+      "y": 0
+    },
+    {
+      "t": "spike",
+      "x": 1091.13,
+      "y": 0
+    },
+    {
+      "t": "spikeS",
+      "x": 1096.364,
+      "y": 0
+    },
+    {
+      "t": "block",
+      "x": 1102.097,
+      "y": 0,
+      "w": 1,
+      "h": 3
+    },
+    {
+      "t": "spike",
+      "x": 1104.097,
+      "y": 0
+    },
+    {
+      "t": "spike",
+      "x": 1104.964,
+      "y": 0
+    },
+    {
+      "t": "block",
+      "x": 1110.697,
+      "y": 0,
+      "w": 1,
+      "h": 3
+    },
+    {
+      "t": "spike",
+      "x": 1112.697,
+      "y": 0
+    },
+    {
+      "t": "block",
+      "x": 1114.43,
+      "y": 0
+    },
+    {
+      "t": "spike",
+      "x": 1116.43,
+      "y": 0
+    },
+    {
+      "t": "spike",
+      "x": 1120.163,
+      "y": 0
+    },
+    {
+      "t": "spike",
+      "x": 1121.163,
+      "y": 0
+    },
+    {
+      "t": "spike",
+      "x": 1125.896,
+      "y": 0
+    },
+    {
+      "t": "spike",
+      "x": 1128.763,
+      "y": 0
+    },
+    {
+      "t": "spike",
+      "x": 1129.763,
+      "y": 0
+    },
+    {
+      "t": "spike",
+      "x": 1134.496,
+      "y": 0
+    },
+    {
+      "t": "spike",
+      "x": 1137.363,
+      "y": 0
+    },
+    {
+      "t": "spike",
+      "x": 1140.23,
+      "y": 0
+    },
+    {
+      "t": "spike",
+      "x": 1141.23,
+      "y": 0
+    },
+    {
+      "t": "pGravDown",
+      "x": 1147.814,
+      "y": 1
+    },
+    {
+      "t": "tBg17",
+      "x": 1148.464,
+      "y": 0
+    },
+    {
+      "t": "pKite",
+      "x": 1148.814,
+      "y": 1
+    },
+    {
+      "t": "spike",
+      "x": 1156.564,
+      "y": 9,
+      "r": 2
+    },
+    {
+      "t": "block",
+      "x": 1159.431,
+      "y": 0,
+      "w": 1,
+      "h": 2
+    },
+    {
+      "t": "spike",
+      "x": 1162.298,
+      "y": 9,
+      "r": 2
+    },
+    {
+      "t": "block",
+      "x": 1165.164,
+      "y": 0,
+      "w": 1,
+      "h": 3
+    },
+    {
+      "t": "block",
+      "x": 1165.164,
+      "y": 6,
+      "w": 1,
+      "h": 4
+    },
+    {
+      "t": "block",
+      "x": 1170.897,
+      "y": 0,
+      "w": 1,
+      "h": 1
+    },
+    {
+      "t": "block",
+      "x": 1170.897,
+      "y": 4,
+      "w": 1,
+      "h": 6
+    },
+    {
+      "t": "spike",
+      "x": 1170.897,
+      "y": 1
+    },
+    {
+      "t": "spike",
+      "x": 1170.897,
+      "y": 3,
+      "r": 2
+    },
+    {
+      "t": "block",
+      "x": 1176.63,
+      "y": 0,
+      "w": 1,
+      "h": 4
+    },
+    {
+      "t": "block",
+      "x": 1176.63,
+      "y": 7,
+      "w": 1,
+      "h": 3
+    },
+    {
+      "t": "spike",
+      "x": 1179.498,
+      "y": 9,
+      "r": 2
+    },
+    {
+      "t": "block",
+      "x": 1182.364,
+      "y": 0,
+      "w": 1,
+      "h": 4
+    },
+    {
+      "t": "block",
+      "x": 1182.364,
+      "y": 7,
+      "w": 1,
+      "h": 3
+    },
+    {
+      "t": "spike",
+      "x": 1182.364,
+      "y": 4
+    },
+    {
+      "t": "block",
+      "x": 1185.231,
+      "y": 7,
+      "w": 1,
+      "h": 2
+    },
+    {
+      "t": "block",
+      "x": 1188.097,
+      "y": 0,
+      "w": 1,
+      "h": 3
+    },
+    {
+      "t": "block",
+      "x": 1188.097,
+      "y": 6,
+      "w": 1,
+      "h": 4
+    },
+    {
+      "t": "spike",
+      "x": 1188.097,
+      "y": 3
+    },
+    {
+      "t": "block",
+      "x": 1190.964,
+      "y": 7,
+      "w": 1,
+      "h": 2
+    },
+    {
+      "t": "block",
+      "x": 1193.83,
+      "y": 0,
+      "w": 1,
+      "h": 3
+    },
+    {
+      "t": "block",
+      "x": 1193.83,
+      "y": 6,
+      "w": 1,
+      "h": 4
+    },
+    {
+      "t": "spike",
+      "x": 1193.83,
+      "y": 3
+    },
+    {
+      "t": "spike",
+      "x": 1196.698,
+      "y": 9,
+      "r": 2
+    },
+    {
+      "t": "block",
+      "x": 1199.564,
+      "y": 0,
+      "w": 1,
+      "h": 5
+    },
+    {
+      "t": "block",
+      "x": 1199.564,
+      "y": 8,
+      "w": 1,
+      "h": 2
+    },
+    {
+      "t": "spike",
+      "x": 1202.431,
+      "y": 9,
+      "r": 2
+    },
+    {
+      "t": "block",
+      "x": 1205.297,
+      "y": 0,
+      "w": 1,
+      "h": 3
+    },
+    {
+      "t": "block",
+      "x": 1205.297,
+      "y": 6,
+      "w": 1,
+      "h": 4
+    },
+    {
+      "t": "block",
+      "x": 1211.03,
+      "y": 0,
+      "w": 1,
+      "h": 2
+    },
+    {
+      "t": "block",
+      "x": 1211.03,
+      "y": 5,
+      "w": 1,
+      "h": 5
+    },
+    {
+      "t": "spike",
+      "x": 1211.03,
+      "y": 2
+    },
+    {
+      "t": "block",
+      "x": 1213.898,
+      "y": 8,
+      "w": 1,
+      "h": 1
+    },
+    {
+      "t": "block",
+      "x": 1219.631,
+      "y": 0,
+      "w": 1,
+      "h": 1
+    },
+    {
+      "t": "spike",
+      "x": 1222.498,
+      "y": 0
+    },
+    {
+      "t": "block",
+      "x": 1225.364,
+      "y": 0,
+      "w": 1,
+      "h": 1
+    },
+    {
+      "t": "spike",
+      "x": 1228.231,
+      "y": 0
+    },
+    {
+      "t": "block",
+      "x": 1231.098,
+      "y": 0,
+      "w": 1,
+      "h": 2
+    },
+    {
+      "t": "block",
+      "x": 1233.814,
+      "y": 3,
+      "w": 3,
+      "h": 7
+    },
+    {
+      "t": "pGravDown",
+      "x": 1233.814,
+      "y": 1
+    },
+    {
+      "t": "pCube",
+      "x": 1234.814,
+      "y": 1
+    },
+    {
+      "t": "pSpeed3",
+      "x": 1235.814,
+      "y": 1
+    },
+    {
+      "t": "spike",
+      "x": 1246.621,
+      "y": 0
+    },
+    {
+      "t": "spike",
+      "x": 1247.621,
+      "y": 0
+    },
+    {
+      "t": "block",
+      "x": 1253.554,
+      "y": 0
+    },
+    {
+      "t": "block",
+      "x": 1254.554,
+      "y": 0,
+      "w": 1,
+      "h": 2
+    },
+    {
+      "t": "spike",
+      "x": 1256.554,
+      "y": 0
+    },
+    {
+      "t": "spike",
+      "x": 1260.487,
+      "y": 0
+    },
+    {
+      "t": "spike",
+      "x": 1261.487,
+      "y": 0
+    },
+    {
+      "t": "spike",
+      "x": 1263.954,
+      "y": 0
+    },
+    {
+      "t": "spike",
+      "x": 1267.421,
+      "y": 0
+    },
+    {
+      "t": "orbY",
+      "x": 1267.921,
+      "y": 2
+    },
+    {
+      "t": "spike",
+      "x": 1268.421,
+      "y": 0
+    },
+    {
+      "t": "spike",
+      "x": 1269.421,
+      "y": 0
+    },
+    {
+      "t": "spike",
+      "x": 1277.821,
+      "y": 0
+    },
+    {
+      "t": "block",
+      "x": 1280.288,
+      "y": 0
+    },
+    {
+      "t": "spike",
+      "x": 1282.288,
+      "y": 0
+    },
+    {
+      "t": "text",
+      "x": 1282.788,
+      "y": 6,
+      "s": "ALMOST DONE",
+      "z": 2,
+      "c": "#ffffff"
+    },
+    {
+      "t": "block",
+      "x": 1287.221,
+      "y": 0
+    },
+    {
+      "t": "spike",
+      "x": 1289.221,
+      "y": 0
+    },
+    {
+      "t": "spike",
+      "x": 1295.654,
+      "y": 0
+    },
+    {
+      "t": "spike",
+      "x": 1296.654,
+      "y": 0
+    },
+    {
+      "t": "spike",
+      "x": 1299.621,
+      "y": 0
+    },
+    {
+      "t": "block",
+      "x": 1304.554,
+      "y": 0
+    },
+    {
+      "t": "spike",
+      "x": 1306.554,
+      "y": 0
+    },
+    {
+      "t": "spike",
+      "x": 1310.021,
+      "y": 0
+    },
+    {
+      "t": "spikeS",
+      "x": 1313.488,
+      "y": 0
+    },
+    {
+      "t": "block",
+      "x": 1319.421,
+      "y": 0
+    },
+    {
+      "t": "block",
+      "x": 1320.421,
+      "y": 0,
+      "w": 1,
+      "h": 2
+    },
+    {
+      "t": "spike",
+      "x": 1322.421,
+      "y": 0
+    },
+    {
+      "t": "spike",
+      "x": 1326.354,
+      "y": 0
+    },
+    {
+      "t": "spike",
+      "x": 1329.821,
+      "y": 0
+    },
+    {
+      "t": "spike",
+      "x": 1333.288,
+      "y": 0
+    },
+    {
+      "t": "spike",
+      "x": 1336.754,
+      "y": 0
+    },
+    {
+      "t": "spike",
+      "x": 1347.154,
+      "y": 0
+    },
+    {
+      "t": "spike",
+      "x": 1348.154,
+      "y": 0
+    },
+    {
+      "t": "dStar",
+      "x": 1352.121,
+      "y": 12
+    }
   ]
 });
 </script>
