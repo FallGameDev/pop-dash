@@ -142,6 +142,9 @@ kbd { background: var(--ink); color: #fff; border-radius: 6px; padding: 1px 7px;
 .btn .ico { transition: transform 0.1s; }
 
 /* The two round buttons in the middle of the footer */
+.btn.round.demon { background: #ff4fa3; overflow: hidden; }
+.btn.round.demon .demon-face { width: 86%; height: 86%; object-fit: contain; pointer-events: none; transition: transform 0.1s; }
+.btn.round.demon:hover .demon-face { transform: scale(1.08); }
 .footer-btns { display: flex; align-items: flex-end; gap: 16px; }
 
 /* Footer row: banner left, gear centered, empty spacer right */
@@ -848,6 +851,10 @@ body.low-perf .logo, body.low-perf .keeper, body.low-perf .soc-icons, body.low-p
             <path d="M34 78 H66 V86 H34 Z" fill="#ffe14d"/>
           </svg>
         </button>
+        <button class="btn round demon" data-go="demons" aria-label="Extra levels" title="Extra levels">
+          <!-- The Gay difficulty face. The picture is filled in by renderMenu (PD.FACES is made later in the page). -->
+          <img id="menu-demon-face" class="demon-face" alt="" draggable="false">
+        </button>
         <button class="btn round yellow" data-go="settings" aria-label="Settings" title="Settings">
           <!-- Gear icon (teeth outline plus a center hole) -->
         <svg class="ico" viewBox="0 0 100 100" aria-hidden="true">
@@ -868,7 +875,7 @@ body.low-perf .logo, body.low-perf .keeper, body.low-perf .soc-icons, body.low-p
     </div>
     <button class="pd-back" data-go="menu" aria-label="Back">Back</button>
     <div class="pd-head">
-      <h2 class="pd-title">Pick a level</h2>
+      <h2 class="pd-title" id="lv-title">Pick a level</h2>
       <div id="lv-count" class="pd-count"></div>
     </div>
     <div class="pd-deck">
@@ -4089,6 +4096,7 @@ PD.SONG_CREDITS = [['Level 5 music', 'Fearless Funk by DR MØB & Chris Linton (N
       l.attempts = Math.max(l.attempts || 0, r.attempts || 0);
       l.ballsGot = Math.max(l.ballsGot || 0, r.ballsGot || 0);
       l.done = !!(l.done || r.done);
+      if (r.spamBest && (!l.spamBest || r.spamBest.clicks > l.spamBest.clicks)) l.spamBest = r.spamBest;
       (r.coins || []).forEach(function (c) { if (l.coins.indexOf(c) < 0) l.coins.push(c); });
     });
     Object.keys(srv.owned || {}).forEach(function (k) { data.owned[k] = true; });
@@ -4117,6 +4125,18 @@ PD.SONG_CREDITS = [['Level 5 music', 'Fearless Funk by DR MØB & Chris Linton (N
      mode is "normal" or "practice". coins is a list of coin numbers picked up.
      In normal mode this also hands out blue balls. How many you got this time
      is left in S.lastAward so the game can show it. */
+  // The Wave Spam: remember the best try (most clicks) and keep the coins you earned (0 to 3, they never go away).
+  // Returns true if this try is a new best.
+  S.reportSpam = function (id, clicks, cps, coins) {
+    var p = S.level(id), b = p.spamBest;
+    var isBest = !b || clicks > b.clicks;
+    if (isBest) p.spamBest = { clicks: clicks, cps: cps };
+    for (var c = 0; c < coins; c++) if (p.coins.indexOf(c) < 0) p.coins.push(c);
+    p.done = true; p.normal = 100;
+    S.write();
+    return isBest;
+  };
+
   S.lastAward = 0;
   S.report = function (id, mode, percent, coins) {
     var p = S.level(id), best = percent > p[mode];
@@ -4277,7 +4297,7 @@ PD.SONG_CREDITS = [['Level 5 music', 'Fearless Funk by DR MØB & Chris Linton (N
   function coinsGot() { return sum(PD.LEVELS, function (l) { return prog(l.id).coins.length; }); }
   // How many secret coins the main levels have in total.
   function coinsTotal() {
-    return sum(PD.LEVELS, function (l) { return l.objects.filter(function (o) { return o.t === 'coin'; }).length; });
+    return sum(PD.LEVELS, function (l) { return l.objects.filter(function (o) { return o.t === 'coin'; }).length + (l.spam ? 3 : 0); });
   }
   // Stars from beaten main levels.
   function starsGot() { return sum(PD.LEVELS, function (l) { return done(l.id) ? l.stars : 0; }); }
@@ -4608,6 +4628,7 @@ PD.SONG_CREDITS = [['Level 5 music', 'Fearless Funk by DR MØB & Chris Linton (N
   var state = 'idle', paused = false;
   var level = null, sim = null, opts = {};
   var hold = false;                 // Is the jump button down right now?
+  var clicks = 0;                   // The Wave Spam: how many clicks or key presses this try
   var nexusPlan = null, nexusTick = 0;   // NEXUS bot: the list of button choices and how many ticks have passed
   var botStep = null;               // Fruit Fly / Record playback: a function that gives the button for this tick
   var botDied = null;               // Fruit Fly: called when the fly dies (the shock and the lesson)
@@ -4633,6 +4654,13 @@ PD.SONG_CREDITS = [['Level 5 music', 'Fearless Funk by DR MØB & Chris Linton (N
   // ------------------------------------------------------------------------
   // Setup
   // ------------------------------------------------------------------------
+  // The Wave Spam counts every press (mouse, touch or key) while the run is going, and shows it in the HUD.
+  function countClick() {
+    if (!level || !level.data.spam || !sim || sim.won || sim.dead) return;
+    clicks++;
+    $('hud-mode').textContent = 'CLICKS: ' + clicks;
+  }
+
   G.init = function (cv) {
     canvas = cv; ctx = canvas.getContext('2d');
     resize();
@@ -4641,7 +4669,7 @@ PD.SONG_CREDITS = [['Level 5 music', 'Fearless Funk by DR MØB & Chris Linton (N
     // Mouse and touch: press anywhere on the game to jump.
     canvas.addEventListener('pointerdown', function (e) {
       if (state !== 'play' || paused) return;
-      e.preventDefault(); A.unlock(); hold = true;
+      e.preventDefault(); A.unlock(); hold = true; countClick();
     });
     root.addEventListener('pointerup', function () { hold = false; });
     root.addEventListener('pointercancel', function () { hold = false; });
@@ -4654,7 +4682,7 @@ PD.SONG_CREDITS = [['Level 5 music', 'Fearless Funk by DR MØB & Chris Linton (N
       if (e.target && /INPUT|TEXTAREA|SELECT/.test(e.target.tagName)) return;
       if (e.code === 'Space' || e.code === 'ArrowUp' || e.code === 'KeyW') {
         e.preventDefault();
-        if (!paused && !e.repeat) { A.unlock(); hold = true; }
+        if (!paused && !e.repeat) { A.unlock(); hold = true; countClick(); }
       } else if (e.code === 'Escape' || e.code === 'KeyP') {
         if (!finished && opts.onPause) opts.onPause();
       } else if (e.code === 'KeyR') { if (!paused && !finished) G.restart(); }
@@ -4744,6 +4772,7 @@ PD.SONG_CREDITS = [['Level 5 music', 'Fearless Funk by DR MØB & Chris Linton (N
     // If the button is still held from the last try, do not count it as a new tap.
     if (PD.Nexus.on && PD.Nexus.type !== 'record') hold = false;   // (Record type keeps your button: you may be the one playing)
     sim.prevHold = hold;
+    clicks = 0;
     // NEXUS: work out every button press for this attempt before it starts.
     nexusPlan = null; nexusTick = 0; botStep = null; botDied = null; rec = null;
     simTick = cp ? (cp.tick || 0) : 0;
@@ -5004,7 +5033,14 @@ PD.SONG_CREDITS = [['Level 5 music', 'Fearless Funk by DR MØB & Chris Linton (N
       practice: !!opts.practice, test: !!opts.test, level: level.data,
       nexus: !!nexusPlan                    // Beaten by the Nexus bot, so it does not count
     };
-    if (!opts.test && !nexusPlan) {
+    if (level.data.spam) {
+      // The Wave Spam: clicks, clicks per second and 0 to 3 secret coins from the cps.
+      var sp = level.data.spam, cps = clicks / sp.seconds, st = 0;
+      sp.coins.forEach(function (need, i) { if (cps >= need) st = i + 1; });
+      stats.spam = { clicks: clicks, cps: cps, coins: st, seconds: sp.seconds };
+      stats.coinCount = 3; stats.coins = [0, 1, 2].slice(0, st);
+      if (!opts.test && !opts.practice && !nexusPlan) { stats.spam.best = PD.Save.reportSpam(level.data.id, clicks, cps, st); PD.Achievements.check(); }
+    } else if (!opts.test && !nexusPlan) {
       PD.Save.report(level.data.id, opts.practice ? 'practice' : 'normal', 100, sim.coins);
       stats.balls = PD.Save.lastAward;          // The rest of the level's balls (0 in practice).
       if (!opts.practice && attempt === 1) PD.Save.markFlawless();   // Beat it on the very first try.
@@ -5960,7 +5996,16 @@ PD.FACES = {
 
   var SCREENS = ['menu', 'levels', 'icons', 'shop', 'achievements', 'settings', 'credits', 'custom', 'editor', 'createhub', 'saved', 'event', 'featured', 'packs', 'search', 'modqueue'];
   var current = 'menu';
-  var levelIdx = 0;          // Which built-in level the carousel is showing.
+  var levelIdx = 0;          // Which level of the current list the carousel is showing.
+  var levelSet = 'main', savedIdx = { main: 0, demon: 0 };   // Each list remembers where you were.
+  // The levels the level select shows: the main levels, or the extra list (the Tutorial and levels marked "extra").
+  function levelList() {
+    return PD.LEVELS.filter(function (l) { return (l.id === 'tutorial' || !!l.extra) === (levelSet === 'demon'); });
+  }
+  function setLevelSet(set) {
+    if (set === levelSet) return;
+    savedIdx[levelSet] = levelIdx; levelSet = set; levelIdx = savedIdx[set] || 0;
+  }
   var playing = null;        // { data, practice, test, from } while a level runs.
   var kitMode = 'cube';      // Which game mode the icon kit and the shop are showing.
 
@@ -5979,6 +6024,9 @@ PD.FACES = {
 
   // Show one screen and hide the rest. Pass null to hide them all.
   UI.show = function (name) {
+    // "demons" is the same level select screen, but it lists the Demon levels (the Tutorial lives there).
+    if (name === 'demons' || name === 'levels') setLevelSet(name === 'demons' ? 'demon' : 'main');
+    if (name === 'demons') name = 'levels';
     SCREENS.forEach(function (s) { $('screen-' + s).classList.toggle('hidden', s !== name); });
     current = name;
     if (name === 'menu') renderMenu();
@@ -5996,6 +6044,8 @@ PD.FACES = {
   // Main menu
   // ------------------------------------------------------------------------
   function renderMenu() {
+    var df = $('menu-demon-face');
+    if (df && !df.src && PD.FACES) df.src = PD.FACES.gay;   // the Gay difficulty icon
     var t = S.totals(), box = $('menu-totals');
     box.textContent = '';
     var a = el('div', 'pill'); a.appendChild(el('span', 'dot star')); a.appendChild(el('span', '', t.stars + ' stars'));
@@ -6039,23 +6089,24 @@ PD.FACES = {
   // The small dim cards behind the main one show the level before and after it.
   function paintGhost(box, idx) {
     box.textContent = '';
-    var lv = PD.LEVELS[(idx + PD.LEVELS.length) % PD.LEVELS.length];
+    var lv = levelList()[(idx + levelList().length) % levelList().length];
     var img = el('img'); img.src = PD.FACES[faceKey(lv.difficulty)]; img.alt = ''; img.draggable = false;
     box.appendChild(img);
   }
 
   function renderLevelCard(dir) {
-    var lv = PD.LEVELS[levelIdx], p = S.level(lv.id), card = $('lv-card'), key = faceKey(lv.difficulty);
-    var play = function () { UI.playLevel(lv, { from: 'levels' }); };
-    var practice = function () { UI.playLevel(lv, { practice: true, from: 'levels' }); };
+    var lv = levelList()[levelIdx], p = S.level(lv.id), card = $('lv-card'), key = faceKey(lv.difficulty);
+    var play = function () { UI.playLevel(lv, { from: levelSet === 'demon' ? 'demons' : 'levels' }); };
+    var practice = function () { UI.playLevel(lv, { practice: true, from: levelSet === 'demon' ? 'demons' : 'levels' }); };
 
+    $('lv-title').textContent = levelSet === 'demon' ? 'Extra levels' : 'Pick a level';
     card.textContent = '';
     card.setAttribute('aria-label', 'Play ' + lv.name + ', ' + lv.difficulty);
     card.onclick = play;
     card.onkeydown = function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); play(); } };
 
     // Level number (top left) and star reward (top right) hang off the card like stickers.
-    card.appendChild(el('div', 'pd-num', lv.id === 'tutorial' ? 'Tutorial' : 'Level ' + (levelIdx + (PD.LEVELS[0].id === 'tutorial' ? 0 : 1))));
+    card.appendChild(el('div', 'pd-num', lv.id === 'tutorial' ? 'Tutorial' : (lv.extra ? 'Extra' : 'Level ' + (levelIdx + 1))));
     if (lv.stars) { var st = el('div', 'pd-stars'); st.appendChild(el('span', '', String(lv.stars))); st.insertAdjacentHTML('beforeend', STAR_SVG); card.appendChild(st); }
 
     var hero = el('div', 'pd-hero');
@@ -6080,15 +6131,16 @@ PD.FACES = {
 
     var strip = $('lv-strip'); strip.textContent = '';
     strip.appendChild(el('span', '', 'Attempts: ' + p.attempts));
+    if (lv.spam && p.spamBest) strip.appendChild(el('small', '', 'Best: ' + p.spamBest.clicks + ' clicks, ' + p.spamBest.cps.toFixed(1) + ' cps'));
     if (p.done) strip.appendChild(el('small', '', 'Completed!'));
 
     $('screen-levels').style.setProperty('--tint', FACE_TINT[key]);
-    $('lv-count').textContent = (levelIdx + 1) + ' of ' + PD.LEVELS.length;
+    $('lv-count').textContent = (levelIdx + 1) + ' of ' + levelList().length;
     paintGhost($('lv-ghost-l'), levelIdx - 1); paintGhost($('lv-ghost-r'), levelIdx + 1);
 
     // Numbered chips jump straight to a level.
     var dots = $('lv-dots'); dots.textContent = '';
-    PD.LEVELS.forEach(function (l, n) {
+    levelList().forEach(function (l, n) {
       var d = el('button', '', String(n + 1)); d.type = 'button'; d.setAttribute('aria-label', 'Level ' + (n + 1) + ': ' + l.name);
       d.setAttribute('aria-current', n === levelIdx ? 'true' : 'false');
       d.onclick = function () { var to = n - levelIdx; if (to) { levelIdx = n; renderLevelCard(to < 0 ? -1 : 1); } };
@@ -6100,7 +6152,7 @@ PD.FACES = {
   }
 
   function shiftLevel(d) {
-    levelIdx = (levelIdx + d + PD.LEVELS.length) % PD.LEVELS.length;
+    levelIdx = (levelIdx + d + levelList().length) % levelList().length;
     renderLevelCard(d);
   }
 
@@ -6149,6 +6201,19 @@ PD.FACES = {
     $('cp-title').textContent = stats.nexus ? 'Nexus Finished It' : (stats.practice ? 'Practice Complete!' : 'Level Complete!');
     var box = $('cp-stats'); box.textContent = '';
     function line(k, v) { box.appendChild(el('span', '', k)); box.appendChild(el('b', '', v)); }
+    if (stats.spam) {
+      // The Wave Spam results: clicks, cps and stars (shown as three stars, filled or empty).
+      var sp = stats.spam;
+      $('cp-title').textContent = 'Time Is Up!';
+      line('Clicks', sp.clicks);
+      line('CPS', sp.cps.toFixed(1) + ' clicks a second');
+      line('Coins', sp.coins + ' of 3');
+      if (sp.best) line('New record', 'Yes!');
+      var sc = $('cp-coins'); sc.textContent = '';
+      for (var k = 0; k < 3; k++) sc.appendChild(el('span', 'dot ' + (k < sp.coins ? 'coin' : 'empty')));
+      $('overlay-complete').classList.remove('hidden');
+      return;
+    }
     line('Attempts', stats.attempts);
     line('Jumps', stats.jumps);
     line('Time', stats.time.toFixed(1) + ' s');
@@ -17982,6 +18047,36 @@ PD.registerLevel({
     {"t":"tBg0","x":2738.531,"y":0},
     {"t":"pSpeed1","x":2738.752,"y":0,"h":10},
     {"t":"text","x":2791.001,"y":5,"s":"GG","z":2.6,"c":"#ffd23d"}
+  ]
+});
+</script>
+  <script>
+/* levels/wavespam.js */
+/* Built-in level: The Wave Spam (extra level, lives on the second level select next to the Tutorial).
+   An empty wave tunnel that lasts exactly 4 seconds (speed 1 is 10.4 blocks a second, so 41.6 blocks).
+   There is nothing to dodge. The game counts your clicks instead and shows clicks, clicks per second (cps)
+   and 0 to 3 secret coins when the time is up.
+   spam.coins = the cps you need for 1, 2 and 3 coins (5 cps is 20 clicks, 8 is 32, 11 is 44).
+   The song is NOT a file in the repo: there is no entry for "wavespam" in audio/songs.js, so the game makes
+   the tune with its built-in synth band (js/audio.js).
+   The finish line is 12 blocks after the last object, so the last text sits at x = 41.6 - 13 = 28.6. */
+PD.registerLevel({
+  "id": "wavespam",
+  "name": "The Wave Spam",
+  "author": "Here Studios",
+  "difficulty": "Gay",
+  "stars": 0,
+  "speed": 1,
+  "mode": "wave",
+  "extra": true,
+  "spam": { "seconds": 4, "coins": [5, 8, 11] },
+  "bg": "#1b1147",
+  "blockColor": "#ff4fa3",
+  "theme": "night",
+  "song": { "id": "wavespam", "bpm": 150, "seed": 44, "root": 45, "scale": "minor" },
+  "objects": [
+    {"t":"text","x":8,"y":7,"s":"CLICK AS FAST AS YOU CAN!","z":1.8,"c":"#ffffff"},
+    {"t":"text","x":28.6,"y":5,"s":"GG","z":2.4,"c":"#ffd23d"}
   ]
 });
 </script>
