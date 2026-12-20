@@ -1660,6 +1660,7 @@ body.low-perf .logo, body.low-perf .keeper, body.low-perf .soc-icons, body.low-p
   // Put the player back at the start of the level.
   Sim.prototype.reset = function () {
     var d = this.level.data;
+    this.hits = 0; this.hitTime = -1; this.touching = false;   // Skill Tester mistakes (see die)
     this.mode = d.mode || 'cube';
     this.speed = d.speed == null ? 1 : d.speed;
     this.mini = !!d.mini;
@@ -1712,6 +1713,12 @@ body.low-perf .logo, body.low-perf .keeper, body.low-perf .soc-icons, body.low-p
   };
 
   Sim.prototype.die = function () {
+    // Ghost mode (the Skill Testers): you cannot die. Every tick spent touching something is one mistake tick.
+    if (this.opts.ghost) {
+      if (this.hitTime !== this.time) { this.hitTime = this.time; this.hits++; }
+      this.touching = true;
+      return;
+    }
     if (this.dead) return;
     this.dead = true;
     this.emit('die');
@@ -4097,6 +4104,7 @@ PD.SONG_CREDITS = [['Level 5 music', 'Fearless Funk by DR MØB & Chris Linton (N
       l.ballsGot = Math.max(l.ballsGot || 0, r.ballsGot || 0);
       l.done = !!(l.done || r.done);
       if (r.spamBest && (!l.spamBest || r.spamBest.clicks > l.spamBest.clicks)) l.spamBest = r.spamBest;
+      if (r.skillBest && (!l.skillBest || r.skillBest.score > l.skillBest.score)) l.skillBest = r.skillBest;
       (r.coins || []).forEach(function (c) { if (l.coins.indexOf(c) < 0) l.coins.push(c); });
     });
     Object.keys(srv.owned || {}).forEach(function (k) { data.owned[k] = true; });
@@ -4132,6 +4140,16 @@ PD.SONG_CREDITS = [['Level 5 music', 'Fearless Funk by DR MØB & Chris Linton (N
     var isBest = !b || clicks > b.clicks;
     if (isBest) p.spamBest = { clicks: clicks, cps: cps };
     for (var c = 0; c < coins; c++) if (p.coins.indexOf(c) < 0) p.coins.push(c);
+    p.done = true; p.normal = 100;
+    S.write();
+    return isBest;
+  };
+
+  // Skill Tester: remember the best score. Returns true if this try is a new best.
+  S.reportSkill = function (id, score, rank) {
+    var p = S.level(id), b = p.skillBest;
+    var isBest = !b || score > b.score;
+    if (isBest) p.skillBest = { score: score, rank: rank };
     p.done = true; p.normal = 100;
     S.write();
     return isBest;
@@ -4331,7 +4349,7 @@ PD.SONG_CREDITS = [['Level 5 music', 'Fearless Funk by DR MØB & Chris Linton (N
     beatLevel('level9', 'Touch Grass', '脳腐れ'),
     beatLevel('level10', 'Two Minds', 'Folie à deux'),
     { id: 'pop_master', name: 'Pop Master', desc: 'Beat every main level.',
-      test: function () { return PD.LEVELS.every(function (l) { return done(l.id); }); },
+      test: function () { return PD.LEVELS.filter(function (l) { return l.id !== 'tutorial' && !l.extra; }).every(function (l) { return done(l.id); }); },
       prog: function () { return [sum(PD.LEVELS, function (l) { return done(l.id) ? 1 : 0; }), PD.LEVELS.length]; } },
     { id: 'flawless', name: 'Flawless', desc: 'Beat a level on your first attempt.',
       test: function () { return !!stats().flawless; } },
@@ -4628,6 +4646,7 @@ PD.SONG_CREDITS = [['Level 5 music', 'Fearless Funk by DR MØB & Chris Linton (N
   var state = 'idle', paused = false;
   var level = null, sim = null, opts = {};
   var hold = false;                 // Is the jump button down right now?
+  var skillWasTouching = false;     // Skill Tester: were you touching something on the last frame?
   var clicks = 0;                   // The Wave Spam: how many clicks or key presses this try
   var nexusPlan = null, nexusTick = 0;   // NEXUS bot: the list of button choices and how many ticks have passed
   var botStep = null;               // Fruit Fly / Record playback: a function that gives the button for this tick
@@ -4735,7 +4754,7 @@ PD.SONG_CREDITS = [['Level 5 music', 'Fearless Funk by DR MØB & Chris Linton (N
   G.start = function (data, o) {
     opts = o || {};
     level = PD.prepareLevel(data);
-    sim = new PD.Sim(level);
+    sim = new PD.Sim(level, { ghost: !!level.data.skill });
     blockColor = data.blockColor || '#7c5cff'; sceneTheme = null;
     icon = PD.Save.icon();
     attempt = 0; totalJumps = 0; checkpoints = []; finished = false;
@@ -4909,6 +4928,11 @@ PD.SONG_CREDITS = [['Level 5 music', 'Fearless Funk by DR MØB & Chris Linton (N
     return false;
   }
 
+  // Skill Tester score: accuracy = 100 - 30 points per second spent touching something (1 frame at 60 fps = 0.5).
+  var SKILL_RANKS = [[98, 'S+'], [95, 'S'], [92, 'S-'], [88, 'A+'], [84, 'A'], [80, 'A-'], [76, 'B+'], [70, 'B'], [65, 'B-'], [55, 'C'], [40, 'D'], [0, 'F']];
+  function skillScore(hits) { return Math.max(0, 100 - hits * PD.TICK * 30); }
+  PD.skillRank = function (score) { for (var i = 0; i < SKILL_RANKS.length; i++) if (score >= SKILL_RANKS[i][0]) return SKILL_RANKS[i][1]; return 'F'; };
+
   function update(dt) {
     // Fixed time steps keep the physics the same on fast and slow screens.
     if (!musicNotReady(dt)) acc += dt;
@@ -4922,6 +4946,14 @@ PD.SONG_CREDITS = [['Level 5 music', 'Fearless Funk by DR MØB & Chris Linton (N
       sim.step(h);
       simTick++;
       if (sim.events.length) { for (var i = 0; i < sim.events.length; i++) onEvent(sim.events[i]); sim.events.length = 0; }
+    }
+
+    if (level.data.skill && !sim.won) {
+      // Skill Tester: show the accuracy so far, and flash red when you start touching something.
+      var sc = skillScore(sim.hits);
+      $('hud-mode').textContent = 'ACCURACY: ' + sc.toFixed(1) + '%  ' + PD.skillRank(sc);
+      if (sim.touching && !skillWasTouching) { flash = 0.25; A.sfx('click'); }
+      skillWasTouching = sim.touching; sim.touching = false;
     }
 
     if (sim.dead) {
@@ -5040,6 +5072,12 @@ PD.SONG_CREDITS = [['Level 5 music', 'Fearless Funk by DR MØB & Chris Linton (N
       stats.spam = { clicks: clicks, cps: cps, coins: st, seconds: sp.seconds };
       stats.coinCount = 3; stats.coins = [0, 1, 2].slice(0, st);
       if (!opts.test && !opts.practice && !nexusPlan) { stats.spam.best = PD.Save.reportSpam(level.data.id, clicks, cps, st); PD.Achievements.check(); }
+    } else if (level.data.skill) {
+      // Skill Tester: accuracy, rank and how long you spent touching things.
+      var score = skillScore(sim.hits), rank = PD.skillRank(score);
+      stats.skill = { score: score, rank: rank, mistakeTime: sim.hits * PD.TICK };
+      stats.coinCount = 0; stats.coins = [];
+      if (!opts.test && !opts.practice && !nexusPlan) { stats.skill.best = PD.Save.reportSkill(level.data.id, score, rank); PD.Achievements.check(); }
     } else if (!opts.test && !nexusPlan) {
       PD.Save.report(level.data.id, opts.practice ? 'practice' : 'normal', 100, sim.coins);
       stats.balls = PD.Save.lastAward;          // The rest of the level's balls (0 in practice).
@@ -6131,6 +6169,7 @@ PD.FACES = {
 
     var strip = $('lv-strip'); strip.textContent = '';
     strip.appendChild(el('span', '', 'Attempts: ' + p.attempts));
+    if (lv.skill && p.skillBest) strip.appendChild(el('small', '', 'Best: ' + p.skillBest.rank + ' (' + p.skillBest.score.toFixed(1) + '%)'));
     if (lv.spam && p.spamBest) strip.appendChild(el('small', '', 'Best: ' + p.spamBest.clicks + ' clicks, ' + p.spamBest.cps.toFixed(1) + ' cps'));
     if (p.done) strip.appendChild(el('small', '', 'Completed!'));
 
@@ -6201,6 +6240,18 @@ PD.FACES = {
     $('cp-title').textContent = stats.nexus ? 'Nexus Finished It' : (stats.practice ? 'Practice Complete!' : 'Level Complete!');
     var box = $('cp-stats'); box.textContent = '';
     function line(k, v) { box.appendChild(el('span', '', k)); box.appendChild(el('b', '', v)); }
+    if (stats.skill) {
+      // Skill Tester results: accuracy, rank and mistake time.
+      var sk = stats.skill;
+      $('cp-title').textContent = 'Rank: ' + sk.rank;
+      line('Accuracy', sk.score.toFixed(1) + '%');
+      line('Rank', sk.rank);
+      line('Time touching things', sk.mistakeTime.toFixed(2) + ' s');
+      if (sk.best) line('New record', 'Yes!');
+      $('cp-coins').textContent = '';
+      $('overlay-complete').classList.remove('hidden');
+      return;
+    }
     if (stats.spam) {
       // The Wave Spam results: clicks, cps and stars (shown as three stars, filled or empty).
       var sp = stats.spam;
@@ -18079,6 +18130,27 @@ PD.registerLevel({
     {"t":"text","x":28.6,"y":5,"s":"GG","z":2.4,"c":"#ffd23d"}
   ]
 });
+</script>
+  <script>
+/* levels/skilltests.js */
+/* Built-in levels: the nine Skill Testers (extra levels, on the second level select).
+   Inspired by the Geometry Dash level "The Skill Tester": one short challenge for every game mode
+   (cube, ship, ball, UFO, wave, robot, spider, drill, kite), scored by accuracy instead of "you died".
+   You cannot die in these. Touching a hazard or a wall counts as a mistake, and the game adds up the time you spend
+   touching (see the "ghost" option in the Sim and the skill score in game.js).
+     accuracy = 100 - 30 x (seconds of mistakes)
+     rank     = S+ 98, S 95, S- 92, A+ 88, A 84, A- 80, B+ 76, B 70, B- 65, C 55, D 40, F
+   Every course sits on the beats of its own built-in song (the synth band makes the music, no mp3 files),
+   and was checked by a search bot to be clearable with zero mistakes. Made by tools/build-skill-tests.js. */
+PD.registerLevel({"id":"skill_cube","name":"Skill Tester: Cube","author":"Here Studios","difficulty":"Gay","stars":0,"speed":1,"mode":"cube","extra":true,"skill":{"mode":"cube"},"bg":"#1b1147","blockColor":"#7c5cff","theme":"night","song":{"id":"skill_cube","bpm":128,"seed":11,"root":45,"scale":"minor"},"objects":[{"t":"text","x":9.75,"y":7,"s":"CUBE TEST","z":1.8,"c":"#ffffff"},{"t":"spike","x":18.5,"y":0},{"t":"spike","x":19.5,"y":0},{"t":"spike","x":33.625,"y":0},{"t":"spike","x":42.875,"y":0},{"t":"spike","x":43.875,"y":0},{"t":"spike","x":52.625,"y":0},{"t":"spike","x":53.625,"y":0},{"t":"spike","x":67.25,"y":0},{"t":"spike","x":68.25,"y":0},{"t":"spike","x":77,"y":0},{"t":"spike","x":78,"y":0},{"t":"spike","x":87.25,"y":0},{"t":"spike","x":100.875,"y":0},{"t":"spike","x":101.875,"y":0},{"t":"spike","x":102.875,"y":0},{"t":"spike","x":116.5,"y":0},{"t":"spike","x":126.25,"y":0},{"t":"spike","x":136,"y":0},{"t":"text","x":143,"y":5,"s":"DONE","z":2.2,"c":"#ffd23d"},{"t":"spike","x":145.75,"y":0}]});
+PD.registerLevel({"id":"skill_ship","name":"Skill Tester: Ship","author":"Here Studios","difficulty":"Gay","stars":0,"speed":1,"mode":"ship","extra":true,"skill":{"mode":"ship"},"bg":"#0d2a5c","blockColor":"#ff6ad5","theme":"night","song":{"id":"skill_ship","bpm":140,"seed":12,"root":48,"scale":"dorian"},"objects":[{"t":"text","x":8.914,"y":7,"s":"SHIP TEST","z":1.8,"c":"#ffffff"},{"t":"block","x":17.829,"y":0,"w":35.657,"h":3},{"t":"block","x":17.829,"y":7,"w":35.657,"h":3},{"t":"block","x":61.9,"y":0,"w":1,"h":2},{"t":"block","x":61.9,"y":7,"w":1,"h":3},{"t":"block","x":70.814,"y":0,"w":1,"h":1},{"t":"block","x":70.814,"y":6,"w":1,"h":4},{"t":"block","x":79.729,"y":0,"w":1,"h":1},{"t":"block","x":79.729,"y":6,"w":1,"h":4},{"t":"block","x":88.643,"y":0,"w":1,"h":1},{"t":"block","x":88.643,"y":6,"w":1,"h":4},{"t":"block","x":97.557,"y":0,"w":1,"h":1},{"t":"block","x":97.557,"y":6,"w":1,"h":4},{"t":"block","x":106.471,"y":0,"w":1,"h":3},{"t":"block","x":106.471,"y":8,"w":1,"h":2},{"t":"block","x":115.386,"y":0,"w":1,"h":3},{"t":"block","x":115.386,"y":8,"w":1,"h":2},{"t":"block","x":124.3,"y":0,"w":1,"h":1},{"t":"block","x":124.3,"y":6,"w":1,"h":4},{"t":"text","x":129.629,"y":5,"s":"DONE","z":2.2,"c":"#ffd23d"},{"t":"block","x":133.214,"y":0,"w":1,"h":1},{"t":"block","x":133.214,"y":6,"w":1,"h":4}]});
+PD.registerLevel({"id":"skill_ball","name":"Skill Tester: Ball","author":"Here Studios","difficulty":"Gay","stars":0,"speed":1,"mode":"ball","extra":true,"skill":{"mode":"ball"},"bg":"#4a1259","blockColor":"#ff4d5e","theme":"night","song":{"id":"skill_ball","bpm":120,"seed":13,"root":43,"scale":"major"},"objects":[{"t":"text","x":10.4,"y":7,"s":"BALL TEST","z":1.8,"c":"#ffffff"},{"t":"spike","x":20.3,"y":0},{"t":"spike","x":30.7,"y":9,"r":2},{"t":"spike","x":41.1,"y":9,"r":2},{"t":"spike","x":51.5,"y":0},{"t":"spike","x":61.9,"y":9,"r":2},{"t":"spike","x":72.3,"y":0},{"t":"spike","x":82.7,"y":9,"r":2},{"t":"spike","x":93.1,"y":0},{"t":"spike","x":103.5,"y":0},{"t":"spike","x":113.9,"y":9,"r":2},{"t":"spike","x":124.3,"y":0},{"t":"spike","x":134.7,"y":9,"r":2},{"t":"spike","x":145.1,"y":0},{"t":"text","x":153.4,"y":5,"s":"DONE","z":2.2,"c":"#ffd23d"},{"t":"spike","x":155.5,"y":9,"r":2}]});
+PD.registerLevel({"id":"skill_ufo","name":"Skill Tester: UFO","author":"Here Studios","difficulty":"Gay","stars":0,"speed":1,"mode":"ufo","extra":true,"skill":{"mode":"ufo"},"bg":"#0b3d3a","blockColor":"#ffa63d","theme":"night","song":{"id":"skill_ufo","bpm":150,"seed":14,"root":40,"scale":"minor"},"objects":[{"t":"text","x":8.32,"y":7,"s":"UFO TEST","z":1.8,"c":"#ffffff"},{"t":"block","x":16.14,"y":0,"w":1,"h":2},{"t":"block","x":16.14,"y":7,"w":1,"h":3},{"t":"block","x":24.46,"y":0,"w":1,"h":1},{"t":"block","x":24.46,"y":6,"w":1,"h":4},{"t":"block","x":32.78,"y":0,"w":1,"h":1},{"t":"block","x":32.78,"y":6,"w":1,"h":4},{"t":"block","x":41.1,"y":0,"w":1,"h":1},{"t":"block","x":41.1,"y":6,"w":1,"h":4},{"t":"block","x":49.42,"y":0,"w":1,"h":2},{"t":"block","x":49.42,"y":7,"w":1,"h":3},{"t":"block","x":57.74,"y":0,"w":1,"h":1},{"t":"block","x":57.74,"y":6,"w":1,"h":4},{"t":"block","x":66.06,"y":0,"w":1,"h":1},{"t":"block","x":66.06,"y":6,"w":1,"h":4},{"t":"block","x":74.38,"y":0,"w":1,"h":2},{"t":"block","x":74.38,"y":7,"w":1,"h":3},{"t":"block","x":82.7,"y":0,"w":1,"h":2},{"t":"block","x":82.7,"y":7,"w":1,"h":3},{"t":"block","x":91.02,"y":0,"w":1,"h":1},{"t":"block","x":91.02,"y":6,"w":1,"h":4},{"t":"block","x":99.34,"y":0,"w":1,"h":1},{"t":"block","x":99.34,"y":6,"w":1,"h":4},{"t":"block","x":107.66,"y":0,"w":1,"h":1},{"t":"block","x":107.66,"y":6,"w":1,"h":4},{"t":"block","x":115.98,"y":0,"w":1,"h":1},{"t":"block","x":115.98,"y":6,"w":1,"h":4},{"t":"text","x":120.12,"y":5,"s":"DONE","z":2.2,"c":"#ffd23d"},{"t":"block","x":124.3,"y":0,"w":1,"h":1},{"t":"block","x":124.3,"y":6,"w":1,"h":4}]});
+PD.registerLevel({"id":"skill_wave","name":"Skill Tester: Wave","author":"Here Studios","difficulty":"Gay","stars":0,"speed":1,"mode":"wave","extra":true,"skill":{"mode":"wave"},"bg":"#10204a","blockColor":"#4dd2ff","theme":"night","song":{"id":"skill_wave","bpm":135,"seed":15,"root":38,"scale":"minor"},"objects":[{"t":"text","x":9.244,"y":7,"s":"WAVE TEST","z":1.8,"c":"#ffffff"},{"t":"block","x":17.989,"y":0,"w":1,"h":1},{"t":"block","x":17.989,"y":6,"w":1,"h":4},{"t":"block","x":27.233,"y":0,"w":1,"h":1},{"t":"block","x":27.233,"y":6,"w":1,"h":4},{"t":"block","x":36.478,"y":0,"w":1,"h":3},{"t":"block","x":36.478,"y":8,"w":1,"h":2},{"t":"block","x":45.722,"y":0,"w":1,"h":1},{"t":"block","x":45.722,"y":6,"w":1,"h":4},{"t":"block","x":54.967,"y":0,"w":1,"h":1},{"t":"block","x":54.967,"y":6,"w":1,"h":4},{"t":"block","x":64.211,"y":0,"w":1,"h":3},{"t":"block","x":64.211,"y":8,"w":1,"h":2},{"t":"block","x":73.456,"y":0,"w":1,"h":2},{"t":"block","x":73.456,"y":7,"w":1,"h":3},{"t":"block","x":82.7,"y":0,"w":1,"h":2},{"t":"block","x":82.7,"y":7,"w":1,"h":3},{"t":"block","x":91.944,"y":0,"w":1,"h":1},{"t":"block","x":91.944,"y":6,"w":1,"h":4},{"t":"block","x":101.189,"y":0,"w":1,"h":3},{"t":"block","x":101.189,"y":8,"w":1,"h":2},{"t":"block","x":110.433,"y":0,"w":1,"h":3},{"t":"block","x":110.433,"y":8,"w":1,"h":2},{"t":"block","x":119.678,"y":0,"w":1,"h":2},{"t":"block","x":119.678,"y":7,"w":1,"h":3},{"t":"block","x":128.922,"y":0,"w":1,"h":1},{"t":"block","x":128.922,"y":6,"w":1,"h":4},{"t":"text","x":134.911,"y":5,"s":"DONE","z":2.2,"c":"#ffd23d"},{"t":"block","x":138.167,"y":0,"w":1,"h":1},{"t":"block","x":138.167,"y":6,"w":1,"h":4}]});
+PD.registerLevel({"id":"skill_robot","name":"Skill Tester: Robot","author":"Here Studios","difficulty":"Gay","stars":0,"speed":1,"mode":"robot","extra":true,"skill":{"mode":"robot"},"bg":"#2a2a3a","blockColor":"#f2f2ff","theme":"night","song":{"id":"skill_robot","bpm":110,"seed":16,"root":50,"scale":"dorian"},"objects":[{"t":"text","x":11.345,"y":7,"s":"ROBOT TEST","z":1.8,"c":"#ffffff"},{"t":"block","x":21.191,"y":0,"w":3,"h":1},{"t":"spike","x":22.191,"y":1},{"t":"spike","x":33.536,"y":0},{"t":"spike","x":44.882,"y":0},{"t":"spike","x":56.227,"y":0},{"t":"block","x":66.573,"y":0,"w":3,"h":1},{"t":"spike","x":67.573,"y":1},{"t":"spike","x":78.918,"y":0},{"t":"block","x":89.264,"y":0,"w":3,"h":1},{"t":"spike","x":90.264,"y":1},{"t":"spike","x":101.609,"y":0},{"t":"spike","x":118.627,"y":0},{"t":"block","x":128.973,"y":0,"w":3,"h":1},{"t":"spike","x":129.973,"y":1},{"t":"block","x":146.491,"y":0,"w":2,"h":2},{"t":"spike","x":158.336,"y":0},{"t":"text","x":168.527,"y":5,"s":"DONE","z":2.2,"c":"#ffd23d"},{"t":"spike","x":169.682,"y":0}]});
+PD.registerLevel({"id":"skill_spider","name":"Skill Tester: Spider","author":"Here Studios","difficulty":"Gay","stars":0,"speed":1,"mode":"spider","extra":true,"skill":{"mode":"spider"},"bg":"#3a0f4a","blockColor":"#b06cff","theme":"night","song":{"id":"skill_spider","bpm":145,"seed":17,"root":41,"scale":"minor"},"objects":[{"t":"text","x":8.607,"y":7,"s":"SPIDER TEST","z":1.8,"c":"#ffffff"},{"t":"spike","x":16.714,"y":9,"r":2},{"t":"spike","x":25.321,"y":0},{"t":"spike","x":33.928,"y":9,"r":2},{"t":"spike","x":42.534,"y":0},{"t":"spike","x":51.141,"y":9,"r":2},{"t":"spike","x":59.748,"y":0},{"t":"spike","x":68.355,"y":0},{"t":"spike","x":76.962,"y":9,"r":2},{"t":"spike","x":85.569,"y":0},{"t":"spike","x":94.176,"y":9,"r":2},{"t":"spike","x":102.783,"y":0},{"t":"spike","x":111.39,"y":9,"r":2},{"t":"spike","x":119.997,"y":0},{"t":"text","x":124.71,"y":5,"s":"DONE","z":2.2,"c":"#ffd23d"},{"t":"spike","x":128.603,"y":9,"r":2}]});
+PD.registerLevel({"id":"skill_drill","name":"Skill Tester: Drill","author":"Here Studios","difficulty":"Gay","stars":0,"speed":1,"mode":"drill","extra":true,"skill":{"mode":"drill"},"bg":"#5a3210","blockColor":"#d98c4a","theme":"night","song":{"id":"skill_drill","bpm":100,"seed":18,"root":36,"scale":"minor"},"objects":[{"t":"block","x":0,"y":4,"w":199.68,"h":1},{"t":"text","x":12.48,"y":7,"s":"DRILL TEST","z":1.8,"c":"#ffffff"},{"t":"spike","x":24.46,"y":3,"r":2},{"t":"spike","x":24.46,"y":0},{"t":"spike","x":36.94,"y":3,"r":2},{"t":"spike","x":36.94,"y":0},{"t":"spike","x":49.42,"y":3,"r":2},{"t":"spike","x":49.42,"y":0},{"t":"spike","x":61.9,"y":5},{"t":"spike","x":74.38,"y":5},{"t":"spike","x":86.86,"y":5},{"t":"spike","x":99.34,"y":3,"r":2},{"t":"spike","x":99.34,"y":0},{"t":"spike","x":111.82,"y":5},{"t":"spike","x":124.3,"y":3,"r":2},{"t":"spike","x":124.3,"y":0},{"t":"spike","x":136.78,"y":5},{"t":"spike","x":149.26,"y":3,"r":2},{"t":"spike","x":149.26,"y":0},{"t":"spike","x":161.74,"y":5},{"t":"spike","x":174.22,"y":3,"r":2},{"t":"spike","x":174.22,"y":0},{"t":"text","x":186.68,"y":5,"s":"DONE","z":2.2,"c":"#ffd23d"},{"t":"spike","x":186.7,"y":5}]});
+PD.registerLevel({"id":"skill_kite","name":"Skill Tester: Kite","author":"Here Studios","difficulty":"Gay","stars":0,"speed":1,"mode":"kite","extra":true,"skill":{"mode":"kite"},"bg":"#0f3d1e","blockColor":"#8dff3d","theme":"night","song":{"id":"skill_kite","bpm":160,"seed":19,"root":47,"scale":"major"},"objects":[{"t":"text","x":7.8,"y":7,"s":"KITE TEST","z":1.8,"c":"#ffffff"},{"t":"block","x":15.1,"y":0,"w":1,"h":3},{"t":"block","x":15.1,"y":8,"w":1,"h":2},{"t":"block","x":22.9,"y":0,"w":1,"h":2},{"t":"block","x":22.9,"y":7,"w":1,"h":3},{"t":"block","x":30.7,"y":0,"w":1,"h":3},{"t":"block","x":30.7,"y":8,"w":1,"h":2},{"t":"block","x":38.5,"y":0,"w":1,"h":3},{"t":"block","x":38.5,"y":8,"w":1,"h":2},{"t":"block","x":46.3,"y":0,"w":1,"h":5},{"t":"block","x":54.1,"y":0,"w":1,"h":4},{"t":"block","x":54.1,"y":9,"w":1,"h":1},{"t":"block","x":61.9,"y":0,"w":1,"h":5},{"t":"block","x":69.7,"y":0,"w":1,"h":4},{"t":"block","x":69.7,"y":9,"w":1,"h":1},{"t":"block","x":77.5,"y":0,"w":1,"h":5},{"t":"block","x":85.3,"y":0,"w":1,"h":5},{"t":"block","x":93.1,"y":0,"w":1,"h":4},{"t":"block","x":93.1,"y":9,"w":1,"h":1},{"t":"block","x":100.9,"y":0,"w":1,"h":4},{"t":"block","x":100.9,"y":9,"w":1,"h":1},{"t":"block","x":108.7,"y":0,"w":1,"h":3},{"t":"block","x":108.7,"y":8,"w":1,"h":2},{"t":"text","x":111.8,"y":5,"s":"DONE","z":2.2,"c":"#ffd23d"},{"t":"block","x":116.5,"y":0,"w":1,"h":5}]});
 </script>
   <script>
 /* js/hub.js */
